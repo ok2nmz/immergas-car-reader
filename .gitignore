@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+.pytest_cache/
+build/
+# compiled firmware can contain local paths
+*.bin
+*.elf
+*.map
+# recordings and photos can contain private data
+zaznam_*.csv
+*.jpg
+*.jpeg
+*.png
+*.pdf
+# reviewed pictures only
+!docs/*.jpg
+!docs/*.png

@@ -1,0 +1,223 @@
+# immergas-car-reader
+
+A passive, read-only Wi-Fi reader for **Immergas gas boilers** with the older **CAR** remote control
+(*Comando Amico Remoto*) on a two-wire link.
+
+**This is not an official Immergas product.** It is an independent hobby project, not made, endorsed or supported by Immergas.
+
+An ESP8266 listens to the receiver output inside the thermostat and serves the decoded values
+as a web page, JSON and CSV. It never transmits on the link and cannot change any setting.
+
+Česká verze: [README.cs.md](README.cs.md) · Protocol description: [PROTOCOL.md](PROTOCOL.md)
+
+> ## ⚠️ Read this first
+> - **This is a gas boiler.** You open the thermostat and solder to its board. You do it entirely at your own risk.
+> - **There is more than 20 V on the thermostat board.** On the wrong point it will destroy the reader, and possibly more.
+> - **A wiring mistake can stop your heating.** If the link is pulled down, the thermostat reports error **E31** (lost
+>   communication) and the boiler gets no commands. This happened during development, most likely because a logic analyser
+>   lost its power and its input loaded the line.
+> - **You must measure that the link is isolated from the mains before connecting anything.** Isolation is not known in
+>   general and nothing here vouches for your boiler. A low voltage against protective earth is *not* proof: a link tied to
+>   mains neutral also reads close to zero, and becomes live when the plug is reversed or neutral is broken. If you do not
+>   know how to test this safely, ask a qualified technician. The series resistors are not a mains safety barrier.
+> - Do not connect the reader to a computer over USB while it is wired to the thermostat.
+>
+> Unofficial project. Not affiliated with, endorsed by or supported by Immergas or Honeywell. Names are used only to say
+> what the device was tested with.
+
+## Tested on exactly one installation
+
+One boiler with an outdoor sensor, and one CAR thermostat with a Honeywell **CS0164F** board and an **ST62T40B**
+microcontroller. The boiler model has not been confirmed from its rating plate. Other boilers, CAR versions (such as CAR V2)
+and board revisions are untested and may differ.
+
+| | WeMos D1 (ESP8266) | ESP32-C3 SuperMini |
+|---|---|---|
+| State | has read a live link | **compiles only, never run on a chip** |
+| Input | GPIO12 (labelled D6, D12 or MISO) | GPIO3 |
+
+## What it reads
+
+- heating water temperature and outdoor temperature (0.1 °C)
+- room temperature and room setpoint (0.2 °C steps)
+- domestic hot water *setting* (about 1 °C)
+- whether the thermostat asks for heat, and its mode (the names of both modes are likely, not confirmed on the display)
+- boiler state: idle, heating, hot water tank
+- the raw 7-byte messages, about the last 30 minutes
+
+It does **not** read boiler fault codes (no boiler fault was recorded, so any encoding is unknown), flame, burner power, water pressure or the
+tank temperature. How sure each value is: [PROTOCOL.md](PROTOCOL.md).
+
+## Photos
+
+| | |
+|---|---|
+| ![CAR thermostat on the wall](docs/thermostat.jpg) The CAR thermostat | ![Thermostat board with the ST62T40B microcontroller](docs/board-chip.jpg) The board inside |
+| ![Coloured wires soldered to the board](docs/board-wires.jpg) Test wires used for decoding; the reader needs only two | ![WeMos D1 board](docs/reader-wemos.jpg) The reader, a WeMos D1 |
+| ![Reader and power bank above the open thermostat](docs/reader-installed.jpg) First night, on a power bank | ![Web page with temperatures](docs/web-values.png) The web page (in Czech) |
+
+![Web page with the seven message bytes shown bit by bit](docs/web-message.png)
+
+## Wiring
+
+    point 2, receiver output ── 10 kΩ ───┬── input (GPIO12 / GPIO3)
+                                         └── 470 kΩ ── GND
+    point 1, board ground ────────────────── GND
+
+![Lower part of the thermostat board with points 1 to 8](docs/board-points.jpg)
+
+Drawings: [board with numbered points](docs/board-points.svg) · [bus interface circuit](docs/bus-interface.svg). Both were
+traced from photographs and **not verified with an ohmmeter**. Check every point yourself.
+
+- Connect points 1 and 2 only. Points 5 and 7 carry more than 20 V.
+- Point 2 (collector of the BC847) idles at 5 V and carries both directions. Neither chip accepts 5 V directly, so both
+  resistors are required.
+- Point 3 idles at 0 V and carries only the thermostat. On it the reader reports no valid data.
+- **10 kΩ is the value that has been running on the live link** (overnight: 1 damaged message in about 22,700).
+  A trial of about five minutes with the reader unpowered raised no thermostat error.
+- Know its limits: by calculation, 10 kΩ can put more than the specified 3.3 V on the input (the current stays far below
+  1 mA), and an unpowered reader may pull the line to about 2 V and risk E31. **220 kΩ** should avoid both (about 3.3 V on
+  the input, above 4.5 V left on the line), but it is only calculated, not yet tried on the live link. Reports are welcome.
+- After every wiring change, cut the reader's power for several minutes and watch the thermostat for `CON` or `E31`.
+- Keep the reader and its supply away from the thermostat's temperature sensor. Their heat can distort the room reading.
+- Power the reader from its own 5 V USB supply or a power bank, not from the thermostat board.
+
+## Possible solution: power over the spare pair (untested)
+
+A power bank only lasts for days. If the cable to the boiler has two spare wires, they can carry power for the reader.
+**Nobody has built or measured this yet.** What the Immergas manuals show:
+
+| Place in the boiler (Victrix Zeus 20-27 and Zeus 27) | What it is | Use it? |
+|---|---|---|
+| connector X5, pins 26 and 27 | 24 V secondary of the separate mains transformer (TT), so **AC** | the only documented 24 V source, but an internal connector that also feeds the control board |
+| connector X5, pins 18 and 24 | fan supply (−VB, +VB), voltage not stated | no |
+| terminals 42 and 43 | the thermostat link itself | no, any load disturbs it |
+| terminals 21 and 22 | output for an optional zone controller, signal type not stated | no, unknown |
+| terminals 36 and 37 | drawn without any description | no, unknown |
+| terminals A and B | 230 V mains auxiliary output | not on thin signal wires |
+
+So there is 24 V inside, but **no terminal documented as a 24 V supply output**. The wiring diagram of the newer Victrix Zeus 25/32
+shows none either. **These numbers apply to the two models above only.** On the 25/32, X5 has a different purpose and the CAR V2
+connects elsewhere. Whether the tested boiler has this board has not been confirmed.
+
+> **Before you try either variant**
+> - The manuals require *two separate lines* when the CAR is used, following the electrical installation rules. They do not say
+>   what the lines must be separated from. Ask a technician whether the spare pair in the same cable may carry power.
+> - Disconnect the boiler from the mains before working in it or on the thermostat. The board also carries 230 V, and pin 25 next to
+>   pin 26 is protective earth.
+> - Current in the neighbouring pair may disturb the link, AC more than DC. After wiring, watch the thermostat for `CON` or `E31`.
+
+**Safer variant:** a certified 12 or 24 V DC plug-in adapter next to the boiler, feeding the spare pair through a fuse, and a small
+step-down converter to 5 V at the thermostat. The adapter must be double insulated (class II, SELV) with an output **not** connected
+to earth, because the reader shares its ground with the link. The boiler's own supply is not touched. A faulty reader can still pull
+the link down and stop the heating, and the isolation check from the top of this page still applies.
+
+**Variant from the transformer:** X5 pins 26/27 → slow 250 mA fuse *at the boiler* → spare pair → bridge rectifier → capacitor
+(100 V type) → **isolated** converter, 18 to 75 V in, 5 V out → reader.
+
+- The converter must be isolated. The reader already shares its ground with the link. A second path through your own rectifier
+  could short the transformer through the boiler's rectifier.
+- 24 V AC gives about 34 V DC after the rectifier, and more without load. Common 28 V step-down modules would fail.
+- Measure first: AC or DC, voltage with and without load, and the connection to protective earth.
+- The manuals do not say how much power the transformer can spare. A short or overload may stop the heating.
+- Work inside a gas boiler belongs to a qualified technician and may void the warranty.
+
+## Build and flash
+
+Needs [arduino-cli](https://arduino.github.io/arduino-cli/) with the ESP8266 or ESP32 core. Builds were checked with ESP8266
+core 3.1.2 and ESP32 core 4.0.0.
+
+    arduino-cli compile -b esp8266:esp8266:d1_mini firmware/car_wemos
+    arduino-cli upload  -b esp8266:esp8266:d1_mini -p <port> firmware/car_wemos
+
+ESP32-C3 (untested on hardware): use the board
+`esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs,FlashSize=4M,FlashMode=dio`.
+
+If an ESP8266 does not enter flashing mode by itself, hold GPIO0 at GND while plugging it in. Check which label GPIO0 has on
+your board, it differs between WeMos versions. Disconnect the thermostat wires before connecting USB to a computer.
+
+### First start
+
+1. Join the Wi-Fi network `CAR-nastaveni` with the password `carbus25` and open <http://192.168.4.1>.
+2. Enter your 2.4 GHz network, and optionally a password (at least 8 characters) for updates over Wi-Fi.
+3. The reader restarts. Open <http://car-cteni.local> or the address printed on the serial port (115200 baud).
+
+**`carbus25` is a public default. Change it before you build:** it is set in both `WiFi.softAP(...)` calls in
+[car_wemos.ino](firmware/car_wemos/car_wemos.ino) (and printed in one serial message). The setup network comes back whenever
+the reader has no Wi-Fi for 5 minutes. Anyone in range who knows the password could then reconfigure the reader.
+
+If you set an update password, new versions can be uploaded at `/update`, user `car`. Sending `smaz` over the serial port
+erases the stored Wi-Fi settings.
+
+The web page and the API have no password and use plain HTTP. Keep the reader on a trusted network and do not expose it to
+the internet. It contacts `pool.ntp.org` for the time; the time zone is fixed to Central Europe in the source.
+
+## Web, JSON and CSV
+
+- `/` page with values, graphs and the last message bit by bit (in Czech)
+- `/api/state` current values as JSON; polling every 2 to 10 s is enough
+- `/api/historie` the last messages as CSV (up to 1200, about 30 minutes, lost on restart)
+
+Example with made-up values:
+
+```json
+{"cas":"2030-01-01 12:00:00","uptime_s":31,"linka_ok":true,"stari_ms":430,"zprava":"6F 01 7B F4 01 58 0A",
+ "stav_kotle":"topeni","klid_s":null,"car_zada_topeni":true,"rezim":"mesicek","rezim_raw":2,"setpoint_c":22.0,
+ "mistnost_c":20.0,"topna_voda_raw":600,"topna_voda_c":55.0,"venku_c":10.0,"topna_voda_odhad_c":55,"pozadavek_raw":40,
+ "tuv_raw":111,"tuv_nastaveno_c":50,"stav_raw":2,"b4":244,"b5":1,"b7":10,"cyklu":19,"chyb":0,"zakmitu":0,"ztrat":0,
+ "uroven":0,"rssi":-60,"pamet":30000}
+```
+
+`null` means unknown or older than 20 s, never zero. When `linka_ok` is false, do not trust the other values.
+
+| Field | Meaning |
+|---|---|
+| `cas`, `uptime_s` | local time (empty without NTP), seconds since start |
+| `linka_ok` | a valid message arrived within 5 s |
+| `stari_ms`, `zprava` | age and bytes of the last valid message |
+| `stav_kotle`, `stav_raw` | `klid` idle, `topeni` heating, `asi bojler` hot water tank, `neznamy` unknown |
+| `klid_s` | seconds the boiler has been idle without a break |
+| `car_zada_topeni` | thermostat asks for heat |
+| `rezim`, `rezim_raw` | thermostat mode: `mesicek` moon (2), `slunicko` sun (1); both names likely, not confirmed |
+| `setpoint_c`, `mistnost_c` | room setpoint and measured room temperature |
+| `topna_voda_c`, `topna_voda_raw`, `topna_voda_odhad_c` | heating water: °C, raw number, rounded °C (older name) |
+| `venku_c` | outdoor temperature |
+| `tuv_nastaveno_c`, `tuv_raw` | hot water setting (not the tank temperature): °C, raw number |
+| `pozadavek_raw` | requested heating water temperature, raw; the scale is only estimated |
+| `b4`, `b5`, `b7` | raw boiler bytes |
+| `cyklu`, `chyb`, `zakmitu`, `ztrat` | messages, errors, glitches, buffer overruns |
+| `uroven`, `rssi`, `pamet` | input level, Wi-Fi signal, free memory |
+
+## Tests
+
+The tests run on a PC, without hardware. They need Python 3.10 or newer, pytest and g++ (without g++ the firmware tests are
+skipped).
+
+    pip install pytest
+    pytest
+
+They run the real sketch against small Arduino stand-ins and a synthetic link. All messages and recordings in them are
+made up. They check that the code implements [PROTOCOL.md](PROTOCOL.md), not that the protocol is right for your boiler.
+
+## Tools for recordings
+
+`tools/` holds the scripts used while working out the protocol. Their output is in Czech.
+
+- `car_monitor.py` records edges from a logic analyser through [sigrok-cli](https://sigrok.org/wiki/Sigrok-cli) into CSV.
+  **Its printed bytes do not match PROTOCOL.md**: it predates the decoding and assumes the opposite bit order and polarity.
+- `car_prehled.py` and `car_cykly.py` decode such a CSV correctly. The receiver (point 2) must be on analyser channel CH2.
+
+A logic analyser loads the line, and an unpowered one can pull it down. Use a high series resistance, never leave it
+connected unattended, and do not connect it together with the reader.
+
+## References
+
+- [Usenet thread from 2004](https://groups.google.com/g/it.hobby.elettronica.digitale/c/zvxat-jJgZs) (Italian), the only
+  earlier public description we found; compared in PROTOCOL.md
+- Wiring diagrams: Immergas *Victrix Zeus 20-27*, Czech manual, section 3.1, p. 45; *Victrix Zeus 27*, Italian manual 1.017965,
+  section 3.1, p. 21; *Victrix Zeus 25/32*, ST.003654/009, p. 82-83
+- [ST62T40B datasheet](https://www.farnell.com/datasheets/69961.pdf)
+
+## License
+
+[MIT](LICENSE). No warranty of any kind.
