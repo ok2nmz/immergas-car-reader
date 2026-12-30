@@ -29,9 +29,25 @@ def prehraj(tmp_path_factory):
     return preloz(tmp_path_factory.mktemp("prehraj"), "prehraj.cpp")
 
 
-@pytest.mark.parametrize("pripad", ["bezna", "preteceni", "zdrzeni", "klid", "historie", "wifi", "poskozene", "rezim", "neznamy_rezim", "tepla_voda", "historie_49dni", "prechod_rezimu", "teploty"])
+@pytest.mark.parametrize("pripad", ["bezna", "preteceni", "zdrzeni", "klid", "historie", "wifi", "poskozene", "rezim", "neznamy_rezim", "tepla_voda", "historie_49dni", "prechod_rezimu", "teploty", "radio", "radio2", "faze", "historie_od"])
 def test_firmware(sim, pripad):
     r = subprocess.run([sim, pripad], capture_output=True, text=True, timeout=200)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_nastavovani_tlacitky(tmp_path):
+    r = subprocess.run([preloz(tmp_path, "tlacitka.cpp")], capture_output=True, text=True, timeout=100)
+    assert r.returncode == 0, r.stdout[:2000]
+
+
+@pytest.mark.parametrize("pripad", ["spanek", "vykon", "setpoint", "bezna", "klid", "historie", "radio", "radio2", "wifi"])
+def test_spanek_celeho_cipu(tmp_path_factory, pripad):
+    """Totéž s lehkým spánkem, jak ho má ESP32-C3."""
+    p = tmp_path_factory.getbasetemp() / "spanek"
+    if not p.exists():
+        p.mkdir()
+        preloz(p, "sim.cpp", "-DSIM_SPANEK")
+    r = subprocess.run([str(p / "program"), pripad], capture_output=True, text=True, timeout=200)
     assert r.returncode == 0, r.stdout + r.stderr
 
 
@@ -63,8 +79,15 @@ def test_vstup_nikdy_neni_vystup():
     slozka = ZDE.parents[1] / "firmware/car_wemos"
     kod = "".join((slozka / x).read_text(encoding="utf-8") for x in ("car_wemos.ino", "deska.h", "car_dekoder.h"))
     kod = re.sub(r"//.*", "", kod)
+    # Jediné výstupy jsou tranzistory u tlačítek + a −, a to na jednom místě. Vstup z linky výstupem být nesmí.
+    i = kod.index("static inline void pripravTlacitka() {\n")
+    j = kod.index("\n}\n", kod.index("static inline void tlacitko(int smer)"))
+    kod, tlac = kod[:i] + kod[j:], kod[i:j]
+    assert re.findall(r"pinMode\(([^)]*)\)", tlac) == ["p, OUTPUT"] and "for (uint8_t p : {TLAC_PLUS, TLAC_MINUS})" in tlac and "VSTUP" not in tlac
+    assert re.findall(r"digitalWrite\((\w+)", tlac) == ["p", "TLAC_PLUS", "TLAC_MINUS"]
+    assert "TLAC_PLUS = 5, TLAC_MINUS = 10;" in kod
     assert re.findall(r"pinMode\(([^)]*)\)", kod) == ["VSTUP, INPUT"]
-    assert not re.search(r"digitalWrite|analogWrite|GPOS|GPES|GPIO_OUT|GPIO_ENABLE|gpio_set|gpio_pull|INPUT_PULL|tone\(", kod)
+    assert not re.search(r"digitalWrite|analogWrite|GPOS|GPES|GPIO_OUT|GPIO_ENABLE|gpio_set(?!_intr_type)|gpio_pull|gpio_config|gpio_reset|ledc|INPUT_PULL|tone\(", kod)
     assert re.findall(r"VSTUP = (\d+);", kod) == ["12", "3"]
 
 

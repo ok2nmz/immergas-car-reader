@@ -26,11 +26,11 @@ inline void delay(int ms){posun(ms*1000);}
 struct String{ std::string s; String(){} String(const char*c):s(c?c:""){} String(const std::string&x):s(x){}
  explicit String(int v):s(std::to_string(v)){} explicit String(unsigned v):s(std::to_string(v)){} 
  explicit String(double v,int d){char b[64];snprintf(b,64,"%.*f",d,v);s=b;}
- size_t length()const{return s.size();} const char*c_str()const{return s.c_str();}
+ size_t length()const{return s.size();} bool startsWith(const char*o)const{return !s.rfind(o,0);} long toInt()const{return atol(s.c_str());} const char*c_str()const{return s.c_str();}
  String&operator+=(const String&o){s+=o.s;return*this;} String&operator+=(const char*o){s+=o;return*this;} String&operator+=(char o){s+=o;return*this;}
  bool operator==(const char*o)const{return s==o;} bool equalsIgnoreCase(const char*o)const{return !strcasecmp(s.c_str(),o);} };
 inline String operator+(String a,const String&b){a+=b;return a;} inline String operator+(String a,const char*b){a+=b;return a;}
 inline String operator+(const char*a,const String&b){return String(a)+b;}
 inline String operator+(String a,unsigned b){a+=String(b);return a;} inline String operator+(String a,int b){a+=String(b);return a;}
 struct Ser{void begin(int){} void println(const char*){} void println(const String&){} template<class...A>int printf(const char*,A...){return 0;} int available(){return 0;} int read(){return -1;}}; extern Ser Serial;
-struct Es{unsigned getFreeHeap(){return 30000;} void restart(){}}; extern Es ESP;
+struct Es{unsigned getFreeHeap(){return 30000;} int restartu=0;void restart(){restartu++;}}; extern Es ESP;

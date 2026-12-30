@@ -10,15 +10,39 @@
 #define DESKA "WeMos D1 (ESP8266)"
 static const uint16_t HRAN = 512;  // fronta hran, asi 3,5 s provozu
 static const uint8_t VSTUP = 12;  // D12/MISO/D6. Umí přerušení a neovlivňuje start desky.
+static const uint8_t ODPOCINEK = 20;  // ms na konci smyčky
 typedef ESP8266WebServer WebovyServer;
 typedef ESP8266HTTPUpdateServer Aktualizace;
 
 static inline bool IRAM_ATTR urovenVstupu() { return (GPI >> VSTUP) & 1; }
+static inline void setriEnergii() {}
+static inline void chciHlavicku(WebovyServer &) {}
+#ifdef SIM_SPANEK
+#include "spanek_sim.h"  // jen zkoušky na PC
+#else
+static inline bool umiSpat() { return false; }  // ESP8266 v lehkém spánku přijde o hrany
+static inline void spiDoHrany(uint32_t, bool) {}
+static inline void vykonRadia(bool) {}
+static const bool MA_TLACITKA = false;
+static inline void pripravTlacitka() {}
+static inline void tlacitko(int) {}
+#endif
 static inline uint64_t cas64() { return micros64(); }
 static inline void zacniSerial() { Serial.begin(115200); }
+// Formulář /update obsluhuje knihovna, tohle se o jeho otevření dozví taky.
+static inline void priUpdate(WebovyServer &w, void (*f)()) {
+  w.addHook([f](const String &, const String &url, WiFiClient *, WebovyServer::ContentTypeFunction) {
+    if (url.startsWith("/update")) f();
+    return WebovyServer::CLIENT_REQUEST_CAN_CONTINUE;
+  });
+}
+static inline void radioVyp() { WiFi.forceSleepBegin(); }  // procesor běží dál, přerušení a čas taky
+static inline void radioZap() { WiFi.mode(WIFI_STA); }     // vypnutí samo zruší
 static inline void jmenoVSiti(const char *j) { WiFi.hostname(j); }
 static inline void casZInternetu(const char *tz, const char *server) { configTime(tz, server); }
 static inline void obnovMdns() { MDNS.update(); }
+// Spojení s Wi-Fi trvá, rádio se jen vypíná mezi majáky. Hlubší spánek by přišel o hrany na lince.
+static inline void uspavejRadio() { if (WiFi.getSleepMode() != WIFI_MODEM_SLEEP) WiFi.setSleepMode(WIFI_MODEM_SLEEP); }
 static inline void hlasOdpojeni(void (*f)(int)) {
   static WiFiEventHandler drzak;
   drzak = WiFi.onStationModeDisconnected([f](const WiFiEventStationModeDisconnected &e) { f(e.reason); });
@@ -29,25 +53,80 @@ static inline void hlasOdpojeni(void (*f)(int)) {
 #include <HTTPUpdateServer.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <driver/gpio.h>
+#include <esp_sleep.h>
 #include <esp_timer.h>
 #include <soc/gpio_reg.h>
 #define DESKA "ESP32-C3"
 static const uint16_t HRAN = 2048;  // zápis pomalému klientovi tu může zdržet až 10 s
 static const uint8_t VSTUP = 3;  // GPIO2, 8 a 9 rozhodují o startu, 18 a 19 jsou USB, 20 a 21 sériová linka
+static const uint8_t ODPOCINEK = 20;  // ms na konci smyčky
 typedef WebServer WebovyServer;
 typedef HTTPUpdateServer Aktualizace;
 
 static inline bool IRAM_ATTR urovenVstupu() { return (REG_READ(GPIO_IN_REG) >> VSTUP) & 1; }
-static inline uint64_t cas64() { return esp_timer_get_time(); }
+static inline uint64_t cas64() { return esp_timer_get_time(); }  // běží správně i přes lehký spánek
+static inline void chciHlavicku(WebovyServer &w) {
+  static const char *h[] = {"X-CAR"};
+  w.collectHeaders(h, 1);
+}
+static inline void setriEnergii() { setCpuFrequencyMhz(80); }  // nejméně, s čím jde Wi-Fi
+// Menší výkon stačí, míň hřeje a některé desky SuperMini se na plný ani nepřipojí. Volat po každém zapnutí rádia.
+static inline void vykonRadia(bool plny) { WiFi.setTxPower(plny ? WIFI_POWER_19_5dBm : WIFI_POWER_8_5dBm); }
+#if ARDUINO_USB_CDC_ON_BOOT
+static inline bool umiSpat() { return !HWCDC::isPlugged(); }  // spánek by odpojil USB
+#else
+static inline bool umiSpat() { return true; }
+#endif
+// Tranzistory paralelně k tlačítkům + a − na desce termostatu. S linkou ke kotli spojené nejsou.
+// Každé hradlo budí kondenzátor, takže i zaseknutý výstup udělá jen jeden krátký stisk.
+static const bool MA_TLACITKA = true;
+// Piny bez pull-upu po resetu. GPIO6 ho má a při každém zapnutí by sám stiskl tlačítko.
+static const uint8_t TLAC_PLUS = 5, TLAC_MINUS = 10;
+static inline void pripravTlacitka() {
+  for (uint8_t p : {TLAC_PLUS, TLAC_MINUS}) {
+    pinMode(p, OUTPUT);
+    digitalWrite(p, LOW);
+  }
+}
+static inline void tlacitko(int smer) {
+  static int ted = 0;
+  if (smer == ted) return;
+  ted = smer;
+  digitalWrite(TLAC_PLUS, smer > 0 ? HIGH : LOW);
+  digitalWrite(TLAC_MINUS, smer < 0 ? HIGH : LOW);
+}
+// Celý čip spí, dokud se vstup nezmění z dané úrovně, nejdéle us. Jen s vypnutým rádiem.
+static inline void spiDoHrany(uint32_t us, bool uroven) {
+  const gpio_num_t p = (gpio_num_t)VSTUP;
+  gpio_intr_disable(p);
+  gpio_wakeup_enable(p, uroven ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  esp_sleep_enable_timer_wakeup(us);
+  esp_light_sleep_start();
+  gpio_wakeup_disable(p);
+  gpio_set_intr_type(p, GPIO_INTR_ANYEDGE);
+  gpio_intr_enable(p);
+}
 static inline void zacniSerial() {
   Serial.begin(115200);
 #if ARDUINO_USB_CDC_ON_BOOT
   Serial.setTxTimeoutMs(0);  // bez připojeného počítače nesmí výpis zdržovat čtení linky
 #endif
 }
+// Formulář /update obsluhuje knihovna, tohle se o jeho otevření dozví taky.
+static inline void priUpdate(WebovyServer &w, void (*f)()) {
+  w.addMiddleware([f](WebServer &s, Middleware::Callback dalsi) {
+    if (s.uri().startsWith("/update")) f();
+    return dalsi();
+  });
+}
+static inline void radioVyp() { WiFi.mode(WIFI_OFF); }
+static inline void radioZap() { WiFi.mode(WIFI_STA); }
 static inline void jmenoVSiti(const char *j) { WiFi.setHostname(j); }
 static inline void casZInternetu(const char *tz, const char *server) { configTzTime(tz, server); }
 static inline void obnovMdns() {}
+static inline void uspavejRadio() { if (WiFi.getSleep() != WIFI_PS_MIN_MODEM) WiFi.setSleep(WIFI_PS_MIN_MODEM); }
 static inline void hlasOdpojeni(void (*f)(int)) {
   static void (*cil)(int);
   cil = f;

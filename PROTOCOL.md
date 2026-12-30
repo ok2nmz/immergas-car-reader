@@ -30,8 +30,8 @@ a full set takes 6.3 s. Bytes are numbered from 1; `b4` means byte 4.
 
 | Byte | Kind | Meaning | Conversion | Confidence |
 |---|---|---|---|---|
-| 1 | 0, 3 | domestic hot water setting | 0.63 × x − 20.1 °C | **Verified** at 5 knob positions, 35 to 60 °C, error up to 1 °C |
-| 1 | 1, 2 | requested heating water temperature | about 25 + 0.95 × x °C (0 to 63 = 25 to 85 °C) | **Likely.** Compared only with settled water temperature at x = 0, 46 and 47 |
+| 1 | 0, 3, or 1, 2 after some restarts ([correction](#correction-byte-1-is-not-tied-to-the-message-kind)) | domestic hot water setting | 0.63 × x − 20.1 °C | **Verified** at 5 knob positions, 35 to 60 °C, error up to 1 °C |
+| 1 | the other two kinds | requested heating water temperature | about 25 + 0.95 × x °C (0 to 63 = 25 to 85 °C) | **Likely.** Compared only with settled water temperature at x = 0, 46 and 47 |
 | 2 | 0 | room temperature | x / 5 °C | **Likely.** Agrees with the display, no controlled test |
 | 2 | 1 | room setpoint | x / 5 °C | **Verified** by changing it |
 | 2 | 2, 3 | always `00` and `01` respectively | | **Unknown** |
@@ -92,3 +92,13 @@ An anonymous contributor to an Italian newsgroup
 | the boiler starts | agrees with the timing, not measured |
 | the answer includes limits and an error code | not found |
 | amplitude-modulated carrier of 50 to 70 kHz on a 24 V supply | not checked |
+
+## Correction: byte 1 is not tied to the message kind
+
+Byte 1 alternates between the hot water setting and the requested heating water temperature. Which of them comes with which kind
+depends on how the thermostat was powered up: in our recordings the hot water setting came with kinds 0 and 3 at first, and with
+kinds 1 and 2 after a restart. Tell them apart by size instead. The request never exceeded 54 and the hot water setting was never
+below 87; the firmware uses 75 as the limit. Byte 2 did stay with its kind.
+
+Shortly after power-up the thermostat reports a setpoint of 5.0 °C with mode 00, and the boiler reports an outdoor value of 0.
+These are start-up values, not measurements.

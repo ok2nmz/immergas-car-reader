@@ -6,7 +6,8 @@ A passive, read-only Wi-Fi reader for **Immergas gas boilers** with the older **
 **This is not an official Immergas product.** It is an independent hobby project, not made, endorsed or supported by Immergas.
 
 An ESP8266 listens to the receiver output inside the thermostat and serves the decoded values
-as a web page, JSON and CSV. It never transmits on the link and cannot change any setting.
+as a web page, JSON and CSV. It never transmits on the link. On an ESP32-C3 it can optionally
+press the thermostat's own + and − buttons, see [ESP32-C3](#esp32-c3-lower-power-and-remote-setpoint).
 
 Česká verze: [README.cs.md](README.cs.md) · Protocol description: [PROTOCOL.md](PROTOCOL.md)
 
@@ -151,6 +152,40 @@ erases the stored Wi-Fi settings.
 
 The web page and the API have no password and use plain HTTP. Keep the reader on a trusted network and do not expose it to
 the internet. It contacts `pool.ntp.org` for the time; the time zone is fixed to Central Europe in the source.
+
+## ESP32-C3: lower power and remote setpoint
+
+**State: simulated and compiled, not yet run on a chip.** Wiring is drawn from photos and not measured.
+
+The reader sits next to the room sensor, so its own heat falsifies the temperature. An always-on ESP8266 behind the thermostat
+raised the reading by almost 4 °C in our installation. Two things help:
+
+- `GET /api/state?usni=55` lets the reader switch Wi-Fi off for 55 s after the answer (10 to 120 s). `usni_s` says for how long
+  it really will, 0 means it stays awake. The link is still decoded. Fetch missed rows with `/api/historie?od=<uptime_s>`.
+- On the ESP32-C3 the whole chip then light-sleeps and wakes on every edge of the link. `spanek_pct` shows how much it slept.
+  It does not sleep while USB is connected.
+
+Any remaining offset can be removed with the thermostat's own sensor correction (parameter `Son`).
+
+### Pressing + and −
+
+![Schematic: ESP32-C3, input divider and two button circuits](docs/esp32-c3-wiring.svg)
+
+![Gold test dots for + and − on the thermostat board](docs/button-points.jpg)
+
+Each button gets a 2N7002 in parallel, so the real buttons keep working. The gate is driven **through a 1 µF ceramic capacitor (X7R)**: a pin
+stuck high then gives one short press instead of holding the button. Do not leave the capacitor out.
+
+    curl -u car:<update password> -H "X-CAR: 1" -X POST "http://<address>/api/setpoint?c=20.4"
+    curl -u car:<update password> -H "X-CAR: 1" -X POST "http://<address>/api/setpoint?stop=1"
+
+The reader presses, waits for the setpoint the thermostat itself reports on the link and corrects itself, so a missed press does
+not matter. It accepts 12 to 23 °C and stops with an error if the value does not move, moves the wrong way, or takes too long.
+Watch `rizeni` (`klid` idle, `bezi` running, `hotovo` done, `chyba` error), `rizeni_duvod`, `cil_c` and `stisku` in `/api/state`.
+In automatic mode the thermostat keeps the value until its next program switch. Without an update password it is disabled.
+
+Check before closing: with the reader unpowered both dots are at about 5 V. Pressing the real − takes the “−” dot to 0 V and the
+“+” dot to about 1.8 V. If it is the other way round, swap the two wires.
 
 ## Web, JSON and CSV
 

@@ -21,7 +21,8 @@ Podrobnosti jsou anglicky v [README.md](README.md), popis protokolu v [PROTOCOL.
 > Neoficiální projekt bez vazby na Immergas a Honeywell.
 
 **Ověřeno jen na jednom kotli a jednom termostatu** (deska Honeywell CS0164F, procesor ST62T40B). Typ kotle není ověřený ze
-štítku. ESP32-C3 je jen přeložené, na čipu nezkoušené.
+štítku. ESP32-C3 je odsimulované a přeložené, na čipu nezkoušené. Umí navíc úsporný spánek a dálkové nastavení
+teploty tlačítky + a −; popis, schéma a zapojení jsou v [README.md](README.md#esp32-c3-lower-power-and-remote-setpoint).
 
 ## Co čte
 Teplotu topné vody a venkovní teplotu, teplotu v místnosti a její nastavení, nastavení teplé vody, požadavek na topení, režim

@@ -11,8 +11,10 @@
 // Potom http://car-cteni.local nebo adresa vypsaná na sériové lince (115200 Bd). Příkaz "smaz" zapomene Wi-Fi.
 #include <EEPROM.h>
 #include <time.h>
+#include <math.h>
 #include "deska.h"
 #include "car_dekoder.h"
+#include "car_tlacitka.h"
 
 static const uint32_t PLATI_MS = 20000;    // starší hodnota se hlásí jako null
 
@@ -35,14 +37,14 @@ static Nastaveni nast;
 static volatile uint32_t hranaT[HRAN];
 static volatile uint8_t hranaL[HRAN];
 static volatile uint16_t hlava = 0;
-static volatile bool ztrata = false;
+static volatile bool ztrata = false, hranaPosledni = true;  // hranaPosledni = naposledy zapsaná úroveň
 static uint16_t pata = 0;
 
 static void IRAM_ATTR naHranu() {
   uint16_t dalsi = (hlava + 1) % HRAN;
   if (dalsi == pata) { ztrata = true; return; }
   hranaT[hlava] = micros();
-  hranaL[hlava] = urovenVstupu();
+  hranaL[hlava] = hranaPosledni = urovenVstupu();
   hlava = dalsi;
 }
 
@@ -57,6 +59,30 @@ static WebovyServer web(80);
 static Aktualizace aktualizace;
 static bool nastavovani = false, apNouze = false;
 static uint32_t restartV = 0;
+
+static Nastavovac rizeni;  // mačká + a −, jen ESP32-C3
+
+// ---- vypínání rádia ----
+// Rádio je hlavní zdroj tepla a čtečka u termostatu ohřívá jeho čidlo. Kdo čte /api/state?usni=55, dovolí tím rádio
+// po odpovědi na 55 s vypnout. Linka se čte dál. Bez usni se nevypíná nic, takže čtečka zůstane dostupná, i když se ptát přestane.
+static const uint32_t DOSTUPNA = 120000;  // ms po startu a po otevření stránky, aby šla nahrát nová verze
+static bool radioSpi = false, zahrato = false, bylBez = false, byloWeb = false;
+static uint32_t spat = 0, spatOd = 0, usnulo = 0, bezUsni = 0, webOd = 0;  // spat = jak dlouho, 0 = nic nečeká
+static bool wifiSpojeno = false;
+static uint32_t odpojenoOd = 0, wifiVypis = 0;
+static bool plnyVykon = false;  // rádio vysílá naplno, až když to slaběji nejde
+static uint32_t vykonOd = 0;
+static uint64_t spalo = 0;      // µs lehkého spánku při posledním vypnutí rádia
+static uint32_t spalo100 = 0;   // totéž v procentech té doby
+
+static void drzVzhuru() { byloWeb = true; webOd = millis(); }
+
+static uint32_t smiSpat(long s) {
+  if (s <= 0 || radioSpi || nastavovani || apNouze || restartV || !zahrato || rizeni.stav == Nastavovac::BEZI) return 0;
+  if (byloWeb && millis() - webOd < DOSTUPNA) return 0;
+  if (bylBez && millis() - bezUsni < 10000) return 0;  // čte i někdo, kdo o vypínání neví
+  return s < 10 ? 10 : s > 120 ? 120 : s;
+}
 static volatile int duvod = 0;  // poslední důvod odpojení ze SDK
 
 static bool linkaOk() { return zije && millis() - posledni < 5000; }
@@ -74,12 +100,11 @@ static void prijmi(const Cyklus &c) {
   rezim.set(c.rezim(), kdy);
   if (c.znamy()) {
     zada.set(c.topi(), kdy);
-    switch (c.druh()) {
-      case 0: tuv.set(c.b[0], kdy); mistnost.set(c.b[1], kdy); break;
-      case 1: pozadavek.set(c.b[0], kdy); setpoint.set(c.b[1], kdy); break;
-      case 2: pozadavek.set(c.b[0], kdy); break;
-      case 3: tuv.set(c.b[0], kdy); break;
-    }
+    // Bajt 1 střídá nastavení teplé vody (87 a víc) a požadavek na topnou vodu (nejvýš 54). Se kterým druhem jde které,
+    // se mění se zapnutím CAR, proto se rozlišují velikostí.
+    (c.b[0] >= 75 ? tuv : pozadavek).set(c.b[0], kdy);
+    if (c.druh() == 0) mistnost.set(c.b[1], kdy);
+    if (c.druh() == 1) setpoint.set(c.b[1], kdy);
   } else {
     for (Hodnota *h : {&zada, &setpoint, &mistnost, &pozadavek, &tuv}) h->je = false;
   }
@@ -147,8 +172,48 @@ static String cas(uint32_t ms) {  // millis -> místní čas, prázdné bez NTP
   return s;
 }
 
+static void poslijJson(int kod) {
+  if (jsonN >= sizeof json) { web.send(500, "text/plain", "json"); return; }
+  web.sendHeader("Cache-Control", "no-store");
+  web.send(kod, "application/json", json);
+}
+
+static void pisRizeni() {
+  static const char *const JAK[] = {"klid", "bezi", "hotovo", "chyba"};
+  if (!MA_TLACITKA || !nast.klic[0]) { pis("\"rizeni\":null"); return; }
+  pis("\"rizeni\":\"%s\",\"rizeni_duvod\":\"%s\",\"stisku\":%d", JAK[rizeni.stav], rizeni.duvod, rizeni.stisku);
+  rizeni.stav == Nastavovac::KLID ? pis(",\"cil_c\":null") : pis(",\"cil_c\":%.1f", rizeni.cil / 5.0);
+}
+
+// POST /api/setpoint?c=20.4 nebo ?stop=1, jméno car a heslo pro nahrávání, hlavička X-CAR: 1 (cizí stránka ji poslat neumí).
+static void webSetpoint() {
+  if (!MA_TLACITKA) { web.send(501, "text/plain", "jen ESP32-C3 s tlacitky"); return; }
+  if (!nast.klic[0]) { web.send(403, "text/plain", "nejdriv nastav heslo pro nahravani"); return; }
+  if (!web.authenticate("car", nast.klic)) { web.requestAuthentication(); return; }
+  if (!(web.header("X-CAR") == "1")) { web.send(403, "text/plain", "chybi hlavicka X-CAR: 1"); return; }
+  if (web.hasArg("stop")) rizeni.zastav("zruseno");
+  else {
+    String c = web.arg("c");
+    char *konec = nullptr;
+    double x = strtod(c.c_str(), &konec);
+    if (!c.length() || *konec || !(x >= 0 && x <= 50) || !rizeni.spust((int)lround(x * 5), millis())) {
+      web.send(400, "text/plain; charset=utf-8", "Čekám c = 12 až 23 °C, třeba c=20.4");
+      return;
+    }
+  }
+  jsonN = 0;
+  pis("{");
+  pisRizeni();
+  pis("}");
+  poslijJson(202);
+}
+
 static void webStav() {
   jsonN = 0;
+  uint32_t usni = 0;
+  if (web.hasArg("usni")) usni = smiSpat(web.arg("usni").toInt());
+  else { bylBez = true; bezUsni = millis(); }
+  web.client().setNoDelay(true);  // celá odpověď musí odejít dřív, než se rádio vypne
   pis("{\"cas\":\"%s\",\"uptime_s\":%u,\"linka_ok\":%s", cas(millis()).c_str(), (unsigned)(cas64() / 1000000),
       linkaOk() ? "true" : "false");
   if (bylCyklus) {
@@ -171,7 +236,7 @@ static void webStav() {
   // Převody ověřené na displeji jednoho CAR na 0,1 °C: voda asi 26 až 47 °C, venku dvě sousední hodnoty. Jinde dopočteno.
   desetiny("topna_voda_c", voda.plati(), voda.v - 50);
   // Horní bity b5 jsme neviděli jinak než nulové. Kdyby něco znamenaly, teplotu radši nehádat.
-  desetiny("venku_c", b4.plati() && b5.plati() && b5.v <= 3 && b5.v * 256 + b4.v <= 1000, b5.v * 256 + b4.v - 400);
+  desetiny("venku_c", b4.plati() && b5.plati() && b5.v <= 3 && b5.v * 256 + b4.v <= 1000 && b5.v * 256 + b4.v > 0, b5.v * 256 + b4.v - 400);
   voda.plati() ? pis(",\"topna_voda_odhad_c\":%.0f", (voda.v - 50) / 10.0) : pis(",\"topna_voda_odhad_c\":null");  // starší název, zaokrouhleno
   cislo("pozadavek_raw", pozadavek);
   cislo("tuv_raw", tuv);
@@ -181,26 +246,34 @@ static void webStav() {
   cislo("b4", b4);
   cislo("b5", b5);
   cislo("b7", b7);
-  pis(",\"cyklu\":%u,\"chyb\":%u,\"zakmitu\":%u,\"ztrat\":%u,\"uroven\":%u,\"rssi\":%d,\"pamet\":%u}",
+  pis(",\"cyklu\":%u,\"chyb\":%u,\"zakmitu\":%u,\"ztrat\":%u,\"uroven\":%u,\"rssi\":%d,\"pamet\":%u,\"usni_s\":%u,\"spanek_pct\":%u,\"plny_vykon\":%s,",
       (unsigned)dek.cyklu, (unsigned)dek.chyb, (unsigned)dek.zakmitu, (unsigned)ztrat, (unsigned)(urovenVstupu()),
-      (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap());
-  if (jsonN >= sizeof json) { web.send(500, "text/plain", "json"); return; }
-  web.sendHeader("Cache-Control", "no-store");
-  web.send(200, "application/json", json);
+      (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)usni, (unsigned)spalo100, plnyVykon ? "true" : "false");
+  pisRizeni();
+  pis("}");
+  poslijJson(200);
+  if (!radioSpi) {
+    spat = usni * 1000;
+    spatOd = millis();
+  }
 }
 
 static void webHistorie() {
   web.client().setTimeout(1500);  // pomalý klient nesmí zdržet čtení linky
   uint16_t n = histN, od = (histKam + HISTORIE - histN) % HISTORIE;
+  // ?od=<uptime_s>: jen novější řádky, ať se po probuzení rádia nestahuje celá půlhodina
+  double odCasu = web.hasArg("od") ? atof(web.arg("od").c_str()) * 1000 + 50 : -1;
   web.setContentLength(CONTENT_LENGTH_UNKNOWN);
   web.send(200, "text/csv", "cas,uptime_s,b1,b2,b3,b4,b5,b6,b7,voda_raw,stav\n");
   String s;
   for (uint16_t i = 0; i < n; i++) {
     const auto &h = hist[(od + i) % HISTORIE];
+    uint64_t up = cas64() / 1000 - (uint32_t)(millis() - h.t);
+    if (up <= odCasu) continue;
     Cyklus c;
     memcpy(c.b, h.b, 7);
     char r[96];
-    snprintf(r, sizeof r, "%s,%.1f,%02X,%02X,%02X,%02X,%02X,%02X,%02X,%u,%u\n", cas(h.t).c_str(), (cas64() / 1000 - (uint32_t)(millis() - h.t)) / 1000.0,
+    snprintf(r, sizeof r, "%s,%.1f,%02X,%02X,%02X,%02X,%02X,%02X,%02X,%u,%u\n", cas(h.t).c_str(), up / 1000.0,
              c.b[0], c.b[1], c.b[2], c.b[3], c.b[4], c.b[5], c.b[6], c.voda(), c.stav());
     s += r;
     if (s.length() > 1000) {
@@ -214,6 +287,7 @@ static void webHistorie() {
   }
   if (s.length()) web.sendContent(s);
   web.sendContent("");
+  spatOd = millis();  // případné vypnutí rádia počká i na konec téhle odpovědi
 }
 
 static const char STRANKA[] PROGMEM = R"html(<!DOCTYPE html><html lang="cs"><meta charset="utf-8">
@@ -248,6 +322,11 @@ Poslední půlhodina po zprávách jako CSV: <a href="/api/historie">/api/histor
 <dt>topna_voda_c, venku_c</dt><dd>Topná voda a venkovní čidlo kotle, krok 0,1 °C. S displejem termostatu ověřeno pro vodu asi 26 až 47 °C a dvě sousední venkovní hodnoty, jinde dopočteno. topna_voda_raw je totéž jako číslo z linky, topna_voda_odhad_c zaokrouhlený starší název.</dd>
 <dt>tuv_nastaveno_c</dt><dd>Teplá voda nastavená na termostatu, přesnost 1 °C, mimo 33 až 62 °C null. Teplota v bojleru to není, tu linka neukazuje.</dd>
 <dt>pozadavek_raw, tuv_raw</dt><dd>Surová čísla z termostatu, nejsou to °C.</dd>
+<dt>usni_s</dt><dd>/api/state?usni=55 dovolí čtečce po odpovědi vypnout na 55 s Wi-Fi (10 až 120 s), aby nehřála termostat. Tady je, na jak dlouho ji opravdu vypne. 0 = nevypne, třeba 2 minuty po otevření téhle stránky.</dd>
+<dt>rizeni, cil_c, stisku</dt><dd>Dálkové nastavení teploty tlačítky + a − (jen ESP32-C3): klid, bezi, hotovo nebo chyba, důvod je v rizeni_duvod. POST /api/setpoint?c=20.4 (12 až 23 °C), zrušení ?stop=1, jméno car, heslo pro nahrávání a hlavička X-CAR: 1. Termostat drží hodnotu do dalšího přepnutí programu.</dd>
+<dt>plny_vykon</dt><dd>true = Wi-Fi vysílá naplno, protože se slaběji nepřipojila (jen ESP32-C3).</dd>
+<dt>spanek_pct</dt><dd>Kolik procent z posledního vypnutí Wi-Fi spal celý čip. Umí to jen ESP32-C3, jinak 0. S připojeným USB nespí.</dd>
+<dt>/api/historie?od=…</dt><dd>Jen řádky s uptime_s větším než zadané číslo. Po restartu čtečky začíná uptime_s od nuly.</dd>
 <dt>b4, b5, b7, stav_raw</dt><dd>Bajty kotle. Horní bity b5 a b7 a kód poruchy zatím neznáme.</dd></dl>
 <script>
 const $=i=>document.getElementById(i),P=[['Venku','venku_c',' °C'],['Kotel','stav_kotle',''],['Klid trvá','klid_s',' s'],
@@ -259,7 +338,7 @@ function bajty(z){const b=z.split(' ').map(x=>parseInt(x,16)),d=b[2]&3,o=min[d],
 const t=$('m');t.textContent='';b.forEach((x,i)=>{const r=t.insertRow();r.insertCell().textContent=(i+1)+'  '+N[i];const h=r.insertCell();h.className='k';h.textContent=z.split(' ')[i];
 r.insertCell().textContent=x;const c=r.insertCell();c.className='b';for(let k=7;k>=0;k--){const e=document.createElement('i'),v=x>>k&1,q=(i<2?d:'')+'_'+i+'_'+k;
 if(o&&(o[i]>>k&1)!=v)kdy[q]=ted;e.textContent=v;e.className=(v?'j':'')+(ted-(kdy[q]||0)<15000?' n':'');c.append(e)}});return b}
-function pridej(t,b){if(V.length&&t<V[V.length-1][0]-5)V=[],M=[],S=[],O=[];V.push([t,((b[6]&3)*256+b[5]-50)/10,b[6]>>2]);if(b[4]<4)O.push([t,(b[4]*256+b[3]-400)/10]);
+function pridej(t,b){if(V.length&&t<V[V.length-1][0]-5)V=[],M=[],S=[],O=[];V.push([t,((b[6]&3)*256+b[5]-50)/10,b[6]>>2]);if(b[4]<4&&b[4]+b[3])O.push([t,(b[4]*256+b[3]-400)/10]);
 if([100,104].includes(b[2]&236)){if((b[2]&3)==0)M.push([t,b[1]/5]);if((b[2]&3)==1)S.push([t,b[1]/5])}
 for(const a of[V,M,S,O])while(a.length&&a[0][0]<t-1860)a.shift()}
 function graf(id,rady,okraj,pruh){const g=$(id),w=g.clientWidth||300,h=110,a=rady.flatMap(r=>r[0]);g.textContent='';if(a.length<2)return;
@@ -307,10 +386,12 @@ static bool uloz() {
 // Nastavení jde měnit jen přes vlastní síť čtečky, ne ze sítě, ke které je připojená.
 static bool pres_ap() { return (nastavovani || apNouze) && web.client().localIP() == WiFi.softAPIP(); }
 
-static void webHlavni() { web.send_P(200, "text/html", pres_ap() ? FORMULAR : STRANKA); }
+static void webHlavni() { drzVzhuru(); web.send_P(200, "text/html", pres_ap() ? FORMULAR : STRANKA); }
 
 static void webNastav() {
   if (!pres_ap()) { web.send(403, "text/plain", "jen pres CAR-nastaveni"); return; }
+  // Heslo nouzové sítě je veřejné, proto se už nastavená čtečka brání vlastním heslem. Zapomenuté smaže jen USB (smaz).
+  if (apNouze && nast.klic[0] && !web.authenticate("car", nast.klic)) { web.requestAuthentication(); return; }
   String s = web.arg("ssid"), h = web.arg("heslo"), k = web.arg("klic");
   if (!s.length() || s.length() > 32 || h.length() > 63 || k.length() > 32 || (k.length() && k.length() < 8)) {
     web.send(400, "text/plain; charset=utf-8", "Neplatné údaje. Heslo pro nahrávání musí mít aspoň 8 znaků, nebo zůstat prázdné.");
@@ -343,9 +424,12 @@ static void konzole() {
 
 void setup() {
   pinMode(VSTUP, INPUT);  // nikdy OUTPUT, nikdy INPUT_PULLUP
+  pripravTlacitka();
+  setriEnergii();
   zacniSerial();
   Serial.println("\nCAR cteni, " DESKA ", jen prijem");
-  dek.zacni(micros(), urovenVstupu());
+  hranaPosledni = urovenVstupu();
+  dek.zacni(micros(), hranaPosledni);
   attachInterrupt(digitalPinToInterrupt(VSTUP), naHranu, CHANGE);
 
   EEPROM.begin(sizeof nast);
@@ -355,20 +439,26 @@ void setup() {
   if (nastavovani) {
     WiFi.mode(WIFI_AP);
     WiFi.softAP("CAR-nastaveni", "carbus25");
+    vykonRadia(false);
     Serial.println("Nastaveni: Wi-Fi CAR-nastaveni, heslo carbus25, http://192.168.4.1");
   } else {
     jmenoVSiti("car-cteni");
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
+    uspavejRadio();
     hlasOdpojeni([](int d) { duvod = d; });
     WiFi.begin(nast.ssid, nast.heslo);
+    vykonRadia(false);
     casZInternetu("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org");
     if (nast.klic[0]) aktualizace.setup(&web, "/update", "car", nast.klic);
+    priUpdate(web, drzVzhuru);
   }
   web.on("/", HTTP_GET, webHlavni);
   web.on("/nastav", HTTP_POST, webNastav);
   web.on("/api/state", HTTP_GET, webStav);
   web.on("/api/historie", HTTP_GET, webHistorie);
+  web.on("/api/setpoint", HTTP_POST, webSetpoint);
+  chciHlavicku(web);
   web.begin();
 }
 
@@ -407,13 +497,12 @@ static void vypisSite(int n) {
 
 // Připojení k uložené Wi-Fi. Po 5 minutách bez spojení zapne i CAR-nastaveni a dál to po minutě zkouší.
 static void hlidejWifi() {
-  static bool spojeno = false, zkousi = true;
-  static uint32_t odpojenoOd = 0, pokus = 0;
-  static uint32_t vypis = 0;
+  static bool zkousi = true, mdns = false;
+  static uint32_t pokus = 0;
   static uint8_t hledani = 0;  // 0 ještě ne, 1 běží, 2 hotovo
   bool ted = WiFi.status() == WL_CONNECTED;
-  if (!ted && millis() - vypis > 10000) {
-    vypis = millis();
+  if (!ted && millis() - wifiVypis > 10000) {
+    wifiVypis = millis();
     vypisWifi();
   }
   if (!ted && hledani == 0 && millis() > 20000) {
@@ -427,22 +516,37 @@ static void hlidejWifi() {
       if (!ted) WiFi.begin(nast.ssid, nast.heslo);
     }
   }
-  if (ted && !spojeno) {
+  if (ted && !wifiSpojeno) {
+    if (!hledani) hledani = 2;  // hledání sítí je jen pro potíže při prvním připojení
     Serial.println("Wi-Fi: http://" + WiFi.localIP().toString());
-    MDNS.begin("car-cteni");
-    MDNS.addService("http", "tcp", 80);
+    if (!mdns) {  // po dalším připojení se obnoví samo
+      MDNS.begin("car-cteni");
+      MDNS.addService("http", "tcp", 80);
+      mdns = true;
+    }
     WiFi.setAutoReconnect(true);
   }
-  if (!ted && spojeno) odpojenoOd = millis();
-  spojeno = ted;
+  if (!ted && wifiSpojeno) {
+    odpojenoOd = vykonOd = millis();
+    // Rychlé připojení po spánku drží čtečku u jednoho vysílače. Po výpadku ať vezme kterýkoli se stejným názvem.
+    if (!apNouze) WiFi.begin(nast.ssid, nast.heslo);
+  }
+  wifiSpojeno = ted;
+  if (!ted && millis() - vykonOd > 15000) {  // výkony se střídají, některé desky se na plný nepřipojí
+    vykonOd = millis();
+    plnyVykon = !plnyVykon;
+    vykonRadia(plnyVykon);
+  }
   if (ted) {
     if (apNouze && WiFi.softAPgetStationNum() == 0) {
       WiFi.softAPdisconnect(true);
       apNouze = false;
     }
     obnovMdns();
+    uspavejRadio();  // nahrávání přes /update spánek vypíná a po chybě ho nevrátí
     return;
   }
+  if (millis() - odpojenoOd > 1800000 && WiFi.softAPgetStationNum() == 0) ESP.restart();  // zabudovanou čtečku nejde snadno vypnout
   if (!apNouze) {
     if (millis() - odpojenoOd < 300000) return;
     WiFi.setAutoReconnect(false);
@@ -463,18 +567,76 @@ static void hlidejWifi() {
   }
 }
 
+// Vypnutí a zapnutí rádia podle domluvy v odpovědi. Rychlé připojení na poslední kanál, po 8 s obyčejné (jiný vysílač).
+static void hlidejRadio() {
+  static int kanal = 0;
+  static uint8_t bssid[6];
+  static bool rychle = false;
+  static uint8_t probuzeni = 0;
+  if (millis() > DOSTUPNA) zahrato = true;
+  if (!radioSpi && spat && millis() - spatOd >= 1000) {  // odpověď ještě odchází
+    const uint8_t *vysilac = WiFi.BSSID();
+    if (WiFi.status() == WL_CONNECTED && vysilac && smiSpat(1)) {
+      // Při slabém signálu a po každém dvacátém spánku se vysílač hledá znovu, třeba je už lepší.
+      rychle = WiFi.RSSI() > -75 && ++probuzeni % 20;
+      kanal = WiFi.channel();
+      memcpy(bssid, vysilac, 6);
+      usnulo = millis();
+      spalo = 0;
+      radioSpi = true;
+      radioVyp();
+    } else spat = 0;
+  }
+  if (radioSpi) {
+    if (millis() - usnulo < spat) return;
+    spalo100 = spalo / 10 / (millis() - usnulo);
+    spat = 0;
+    radioSpi = wifiSpojeno = false;
+    odpojenoOd = vykonOd = wifiVypis = usnulo = millis();
+    radioZap();
+    if (rychle) WiFi.begin(nast.ssid, nast.heslo, kanal, bssid);
+    else WiFi.begin(nast.ssid, nast.heslo);
+    vykonRadia(plnyVykon);
+  } else if (rychle) {
+    if (WiFi.status() == WL_CONNECTED) rychle = false;
+    else if (millis() - usnulo > 8000) { rychle = false; WiFi.begin(nast.ssid, nast.heslo); }
+  }
+}
+
+// S vypnutým rádiem umí ESP32-C3 spát celý a budí ho každá změna na lince. Prvek trvá 6 ms, probuzení zlomek ms.
+static void odpocin() {
+  if (!radioSpi || !umiSpat()) { delay(ODPOCINEK); return; }
+  noInterrupts();
+  bool uroven = hranaPosledni, zmena = urovenVstupu() != uroven;
+  if (zmena) naHranu();
+  interrupts();
+  if (zmena || pata != hlava) return;  // nejdřív zpracovat
+  uint64_t od = cas64();
+  spiDoHrany(50000, uroven);  // delší spánek by zdržel konec zprávy po klidu
+  spalo += cas64() - od;
+  noInterrupts();
+  if (urovenVstupu() != hranaPosledni) naHranu();
+  interrupts();
+}
+
 void loop() {
   static uint32_t vypis = 0;
   ctiLinku();
   hlidejStari();
-  web.handleClient();
+  if (!radioSpi) web.handleClient();  // bez rádia se nikdo neptá a obsluha webu by jen zdržovala spánek
   konzole();
-  if (!nastavovani) hlidejWifi();
+  if (!nastavovani) {
+    hlidejRadio();
+    if (!radioSpi) hlidejWifi();
+  }
   if (!zije && millis() - vypis > 10000) {
     vypis = millis();
     Serial.printf("zadna platna data, uroven na vstupu %u, chyb %u, zakmitu %u\n", (unsigned)(urovenVstupu()),
                   (unsigned)dek.chyb, (unsigned)dek.zakmitu);
   }
+  tlacitko(rizeni.tik(millis(), linkaOk() && setpoint.plati() && rezim.plati(), setpoint.v, setpoint.t, rezim.v));
   if (restartV && (int32_t)(millis() - restartV) >= 0) ESP.restart();
-  delay(1);
+  // Delší čekání = méně práce procesoru a víc příležitostí uspat rádio, čtečka pak méně hřeje.
+  // Čtení linky to nezdrží: hrany bere přerušení a fronta HRAN vydrží sekundy.
+  odpocin();
 }
