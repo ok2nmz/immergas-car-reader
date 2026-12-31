@@ -72,6 +72,7 @@ static bool wifiSpojeno = false;
 static uint32_t odpojenoOd = 0, wifiVypis = 0;
 static bool plnyVykon = false;  // rádio vysílá naplno, až když to slaběji nejde
 static uint32_t vykonOd = 0;
+static uint32_t wifiVypadku = 0, wifiNejdele = 0;  // pro hledání příčin: neplánovaná odpojení, nejdelší připojování v ms
 static uint64_t spalo = 0;      // µs lehkého spánku při posledním vypnutí rádia
 static uint32_t spalo100 = 0;   // totéž v procentech té doby
 
@@ -146,7 +147,7 @@ static void hlidejStari() {
 }
 
 // ---- web ----
-static char json[1000];
+static char json[1200];
 static size_t jsonN = 0;
 static void pis(const char *f, ...) __attribute__((format(printf, 1, 2)));
 static void pis(const char *f, ...) {
@@ -249,6 +250,7 @@ static void webStav() {
   pis(",\"cyklu\":%u,\"chyb\":%u,\"zakmitu\":%u,\"ztrat\":%u,\"uroven\":%u,\"rssi\":%d,\"pamet\":%u,\"usni_s\":%u,\"spanek_pct\":%u,\"plny_vykon\":%s,",
       (unsigned)dek.cyklu, (unsigned)dek.chyb, (unsigned)dek.zakmitu, (unsigned)ztrat, (unsigned)(urovenVstupu()),
       (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)usni, (unsigned)spalo100, plnyVykon ? "true" : "false");
+  pis("\"wifi_vypadku\":%u,\"wifi_nejdele_s\":%u,\"wifi_duvod\":%d,\"start\":%d,", (unsigned)wifiVypadku, (unsigned)(wifiNejdele / 1000), duvod, duvodStartu());
   pisRizeni();
   pis("}");
   poslijJson(200);
@@ -327,8 +329,9 @@ Poslední půlhodina po zprávách jako CSV: <a href="/api/historie">/api/histor
 <dt>tuv_nastaveno_c</dt><dd>Teplá voda nastavená na termostatu, přesnost 1 °C, mimo 33 až 62 °C null. Teplota v bojleru to není, tu linka neukazuje.</dd>
 <dt>pozadavek_raw, tuv_raw</dt><dd>Surová čísla z termostatu, nejsou to °C.</dd>
 <dt>usni_s</dt><dd>/api/state?usni=55 dovolí čtečce po odpovědi vypnout na 55 s Wi-Fi (10 až 120 s), aby nehřála termostat. Tady je, na jak dlouho ji opravdu vypne. 0 = nevypne, třeba 2 minuty po otevření téhle stránky.</dd>
-<dt>rizeni, cil_c, stisku</dt><dd>Dálkové nastavení teploty tlačítky + a − (jen ESP32-C3): klid, bezi, hotovo nebo chyba, důvod je v rizeni_duvod. POST /api/setpoint?c=20.4 (12 až 23 °C), zrušení ?stop=1, jméno car, heslo pro nahrávání a hlavička X-CAR: 1. Termostat drží hodnotu do dalšího přepnutí programu.</dd>
+<dt>rizeni, cil_c, stisku</dt><dd>Dálkové nastavení teploty tlačítky + a − (jen ESP32-C3): klid, bezi, hotovo nebo chyba, důvod je v rizeni_duvod (při bezi: overuji = stisky odeslané, čeká se na potvrzení). POST /api/setpoint?c=20.4 (12 až 23 °C), zrušení ?stop=1, jméno car, heslo pro nahrávání a hlavička X-CAR: 1. Termostat drží hodnotu do dalšího přepnutí programu.</dd>
 <dt>plny_vykon</dt><dd>true = Wi-Fi vysílá naplno, protože se slaběji nepřipojila (jen ESP32-C3).</dd>
+<dt>wifi_vypadku, wifi_nejdele_s, wifi_duvod, start</dt><dd>Od startu: kolikrát Wi-Fi sama spadla, nejdelší připojování, číslo posledního důvodu odpojení a důvod startu podle čipu (ESP32: 1 = zapnutí, 3 = program, 9 = pokles napětí).</dd>
 <dt>spanek_pct</dt><dd>Kolik procent z posledního vypnutí Wi-Fi spal celý čip. Umí to jen ESP32-C3, jinak 0. S připojeným USB nespí.</dd>
 <dt>/api/historie?od=…</dt><dd>Jen řádky s uptime_s větším než zadané číslo. Po restartu čtečky začíná uptime_s od nuly.</dd>
 <dt>b4, b5, b7, stav_raw</dt><dd>Bajty kotle. Horní bity b5 a b7 a kód poruchy zatím neznáme.</dd></dl>
@@ -360,7 +363,7 @@ z.textContent=(D.linka_ok&&m<5000?'Linka v pořádku. ':'Žádná platná data z
 const rekni=x=>{hlaska=x;hlasOd=Date.now()},st=x=>x==null?'–':x.toFixed(1).replace('.',',')+' °C';
 function ovladani(){if(Date.now()-hlasOd>8000)hlaska='';const d=D,z=!d||!d.linka_ok||d.setpoint_c==null;if(d)$('o').hidden=d.rizeni==null;
 const b=d&&d.rizeni=='bezi';$('om').disabled=$('op').disabled=z;$('ox').hidden=!b;$('oc').textContent=d?st(C!=null?C:b?d.cil_c:d.setpoint_c):'–';
-$('os').textContent=!d?'':hlaska||(z?'Bez platných dat z linky nejde nastavovat.':C!=null?'Za chvilku pošlu…':b?'Nastavuji, na termostatu je teď '+st(d.setpoint_c)+'. Trvá to i několik minut.':
+$('os').textContent=!d?'':hlaska||(z?'Bez platných dat z linky nejde nastavovat.':C!=null?'Za chvilku pošlu…':b?(d.rizeni_duvod=='overuji'?'Odesláno, čekám na potvrzení z termostatu…':'Nastavuji, na termostatu je teď '+st(d.setpoint_c)+'…'):
 d.rizeni_duvod=='zruseno'?'Zrušeno.':d.rizeni=='chyba'?'Nepovedlo se nastavit '+st(d.cil_c)+': '+d.rizeni_duvod:d.rizeni=='hotovo'&&d.rizeni_duvod?'Hotovo, '+d.rizeni_duvod+'.':'Platí do dalšího přepnutí programu na termostatu.')}
 function zmen(s){if(!D||D.setpoint_c==null)return;const n=Math.round(((C!=null?C:D.rizeni=='bezi'?D.cil_c:D.setpoint_c)+s*.2)*5)/5;
 if(n<12||n>23)rekni('Na dálku jde nastavit jen 12 až 23 °C.');else{hlaska='';C=n;clearTimeout(cekani);const od=Date.now();
@@ -464,6 +467,7 @@ void setup() {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     uspavejRadio();
+    hledejVsude(true);
     hlasOdpojeni([](int d) { duvod = d; });
     WiFi.begin(nast.ssid, nast.heslo);
     vykonRadia(false);
@@ -531,10 +535,11 @@ static void hlidejWifi() {
     if (n != WIFI_SCAN_RUNNING) {
       vypisSite(n);
       hledani = 2;
-      if (!ted) WiFi.begin(nast.ssid, nast.heslo);
+      if (!ted && !cekaNaAdresu()) WiFi.begin(nast.ssid, nast.heslo);
     }
   }
   if (ted && !wifiSpojeno) {
+    if (millis() - odpojenoOd > wifiNejdele) wifiNejdele = millis() - odpojenoOd;
     if (!hledani) hledani = 2;  // hledání sítí je jen pro potíže při prvním připojení
     Serial.println("Wi-Fi: http://" + WiFi.localIP().toString());
     if (!mdns) {  // po dalším připojení se obnoví samo
@@ -545,15 +550,24 @@ static void hlidejWifi() {
     WiFi.setAutoReconnect(true);
   }
   if (!ted && wifiSpojeno) {
+    wifiVypadku++;
     odpojenoOd = vykonOd = millis();
     // Rychlé připojení po spánku drží čtečku u jednoho vysílače. Po výpadku ať vezme kterýkoli se stejným názvem.
+    hledejVsude(true);
     if (!apNouze) WiFi.begin(nast.ssid, nast.heslo);
   }
   wifiSpojeno = ted;
-  if (!ted && millis() - vykonOd > 15000) {  // výkony se střídají, některé desky se na plný nepřipojí
+  // Výkony se střídají, některé desky se na plný nepřipojí. Kdo už čeká jen na adresu, dostane víc času.
+  if (!ted && millis() - vykonOd > (cekaNaAdresu() ? 40000 : 15000)) {
     vykonOd = millis();
     plnyVykon = !plnyVykon;
     vykonRadia(plnyVykon);
+    // Po některých důvodech odpojení (třeba 34, nepotvrzené pakety) to knihovna sama znovu nezkusí a zůstala by viset.
+    if (!apNouze && hledani != 1) {
+      WiFi.disconnect();
+      hledejVsude(true);
+      WiFi.begin(nast.ssid, nast.heslo);
+    }
   }
   if (ted) {
     if (apNouze && WiFi.softAPgetStationNum() == 0) {
@@ -612,12 +626,13 @@ static void hlidejRadio() {
     radioSpi = wifiSpojeno = false;
     odpojenoOd = vykonOd = wifiVypis = usnulo = millis();
     radioZap();
+    hledejVsude(!rychle);
     if (rychle) WiFi.begin(nast.ssid, nast.heslo, kanal, bssid);
     else WiFi.begin(nast.ssid, nast.heslo);
     vykonRadia(plnyVykon);
   } else if (rychle) {
     if (WiFi.status() == WL_CONNECTED) rychle = false;
-    else if (millis() - usnulo > 8000) { rychle = false; WiFi.begin(nast.ssid, nast.heslo); }
+    else if (millis() - usnulo > 8000 && !cekaNaAdresu()) { rychle = false; hledejVsude(true); WiFi.begin(nast.ssid, nast.heslo); }
   }
 }
 

@@ -33,4 +33,4 @@ inline String operator+(String a,const String&b){a+=b;return a;} inline String o
 inline String operator+(const char*a,const String&b){return String(a)+b;}
 inline String operator+(String a,unsigned b){a+=String(b);return a;} inline String operator+(String a,int b){a+=String(b);return a;}
 struct Ser{void begin(int){} void println(const char*){} void println(const String&){} template<class...A>int printf(const char*,A...){return 0;} int available(){return 0;} int read(){return -1;}}; extern Ser Serial;
-struct Es{unsigned getFreeHeap(){return 30000;} int restartu=0;void restart(){restartu++;}}; extern Es ESP;
+struct Es{struct RI{int reason=0;}ri;RI*getResetInfoPtr(){return &ri;}unsigned getFreeHeap(){return 30000;} int restartu=0;void restart(){restartu++;}}; extern Es ESP;

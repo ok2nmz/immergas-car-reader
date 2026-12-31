@@ -16,6 +16,8 @@ typedef ESP8266HTTPUpdateServer Aktualizace;
 
 static inline bool IRAM_ATTR urovenVstupu() { return (GPI >> VSTUP) & 1; }
 static inline void setriEnergii() {}
+static inline void hledejVsude(bool) {}
+static inline int duvodStartu() { return ESP.getResetInfoPtr()->reason; }
 static inline void chciHlavicku(WebovyServer &) {}
 #ifdef SIM_SPANEK
 #include "spanek_sim.h"  // jen zkoušky na PC
@@ -23,6 +25,7 @@ static inline void chciHlavicku(WebovyServer &) {}
 static inline bool umiSpat() { return false; }  // ESP8266 v lehkém spánku přijde o hrany
 static inline void spiDoHrany(uint32_t, bool) {}
 static inline void vykonRadia(bool) {}
+static inline bool cekaNaAdresu() { return false; }
 static const bool MA_TLACITKA = false;
 static inline void pripravTlacitka() {}
 static inline void tlacitko(int) {}
@@ -71,6 +74,13 @@ static inline void chciHlavicku(WebovyServer &w) {
   static const char *h[] = {"X-CAR", "Origin", "Host"};
   w.collectHeaders(h, 3);
 }
+static inline int duvodStartu() { return esp_reset_reason(); }
+// Výchozí je první nalezený vysílač. V domě se třemi pak signál po každém startu skákal od −65 do −86 dBm.
+static inline void hledejVsude(bool vse) {
+  WiFi.setScanMethod(vse ? WIFI_ALL_CHANNEL_SCAN : WIFI_FAST_SCAN);  // rychle jen k vysílači, který už známe
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+}
+static inline bool cekaNaAdresu() { return WiFi.STA.connected() && WiFi.status() != WL_CONNECTED; }
 static inline void setriEnergii() { setCpuFrequencyMhz(80); }  // nejméně, s čím jde Wi-Fi
 // Menší výkon stačí, míň hřeje a některé desky SuperMini se na plný ani nepřipojí. Volat po každém zapnutí rádia.
 static inline void vykonRadia(bool plny) { WiFi.setTxPower(plny ? WIFI_POWER_19_5dBm : WIFI_POWER_8_5dBm); }

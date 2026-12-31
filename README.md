@@ -165,11 +165,13 @@ the internet. It contacts `pool.ntp.org` for the time; the time zone is fixed to
 ## ESP32-C3: lower power and remote setpoint
 
 **State: running on one live installation since 31 December 2026.** Reading worked without a decoding error in the first 700
-messages, and the first remote changes (up 0.4 °C and back) took about 50 s each. Not verified yet: how long the chip really sleeps, its
-power draw, and long-term operation.
+messages. A 1 °C change is sent in about 7 s and confirmed on the link within about another 13 s. Not verified yet: how long the chip
+really sleeps, its power draw, and long-term operation.
 
-The reader sits next to the room sensor, so its own heat falsifies the temperature. An always-on ESP8266 behind the thermostat
-raised the reading by almost 4 °C in our installation. Two things help:
+**Why we moved from the ESP8266:** the reader sits right behind the room sensor, so its own heat falsifies the temperature. The
+always-on ESP8266 raised the reading by almost 4 °C, about 2 °C with its radio switched off most of the time (estimated). While Wi-Fi is
+off, the ESP32-C3 can put the *whole chip* to sleep and still catch every edge of the link, which the ESP8266 cannot. The goal is a
+reader the thermostat does not feel. What is left has not been measured yet. Two things help:
 
 - `GET /api/state?usni=55` lets the reader switch Wi-Fi off for 55 s after the answer (10 to 120 s). `usni_s` says for how long
   it really will, 0 means it stays awake. The link is still decoded. Fetch missed rows with `/api/historie?od=<uptime_s>`.
@@ -189,12 +191,27 @@ Any remaining offset can be removed with the thermostat's own sensor correction 
 All wires leave on one side of the board: `5V`, `G`, `3` (link input), `1` (−) and `0` (+). GPIO0 and GPIO1 stay quiet at reset.
 **Do not use GPIO6** (its pull-up presses the button at every reset) or GPIO2 (it selects the boot mode).
 
-The drawing shows 100 kΩ in series with the input. The installation in the photos uses **33 kΩ**, which gives a larger swing. By
-calculation the input then exceeds 3.3 V with only microamps flowing, and the link kept working with the reader unpowered. 100 kΩ loads the
-link less.
+**Input.** 33 kΩ in series and 220 kΩ to ground, as built. By calculation the pin sees slightly more than 3.3 V, with only microamps
+flowing, and the link kept working with the reader unpowered. 100 kΩ would load the link less, but has not been tried.
 
-Each button gets a 2N7002 in parallel, so the real buttons keep working. The gate is driven **through a 1 µF ceramic capacitor (X7R)**: a pin
-stuck high then gives one short press instead of holding the button. Do not leave the capacitor out.
+**Buttons.** Each one gets a 2N7002 in parallel, so the real buttons keep working. The pin does not drive the gate directly but
+**through a 1 µF ceramic capacitor (X7R), with 470 kΩ from the gate to ground**. This RC high-pass (a differentiator) passes only the edge:
+
+- When the pin goes high, the gate jumps to about 3.3 V and the transistor presses the button. The gate then decays with a time constant of
+  about 0.5 s (0.52 and 0.55 s measured) and releases the button by itself.
+- If the program hangs with the pin high, or the pin fails high, the thermostat sees **one short press instead of a button held down
+  forever**. The protection is in hardware and does not depend on the firmware. Do not leave the capacitor out.
+- The price is speed: the capacitor has to discharge between presses.
+
+Press timing measured on the thermostat, 10 presses at a time:
+
+| Press / pause | Registered |
+|---|---|
+| 200 / 500 ms | 50 of 50, **used** |
+| 200 / 450 ms | 20 of 20 |
+| 200 / 400 ms, 150 / 450 ms | 10 of 10 each |
+| 200 / 300 ms, 150 / 350 ms | about 6 of 10 |
+| 100 / 400 ms | most missed |
 
     curl -u car:<update password> -H "X-CAR: 1" -X POST "http://<address>/api/setpoint?c=20.4"
     curl -u car:<update password> -H "X-CAR: 1" -X POST "http://<address>/api/setpoint?stop=1"
@@ -202,13 +219,20 @@ stuck high then gives one short press instead of holding the button. Do not leav
 The web page has − and + buttons too. They change the target in 0.2 °C steps, send it once after a short pause, and the browser asks
 for the user `car` and the update password.
 
-The reader presses, waits for the setpoint the thermostat itself reports on the link and corrects itself, so a missed press does
-not matter. One press seems to change 0.1 °C, while the link reports 0.2 °C steps. It accepts 12 to 23 °C and stops with an error if the value does not move, moves the wrong way, or takes too long.
+One press changes 0.1 °C, while the link reports 0.2 °C steps every 6.3 s. The reader works out how many presses it needs, sends up to 10
+in a row, then checks the setpoint the thermostat itself reports and corrects the rest, so a missed press does not matter. It accepts 12 to 23 °C and stops with an error if the value does not move, moves the wrong way, or takes too long.
 Watch `rizeni` (`klid` idle, `bezi` running, `hotovo` done, `chyba` error), `rizeni_duvod`, `cil_c` and `stisku` in `/api/state`.
 In automatic mode the thermostat keeps the value until its next program switch. Without an update password it is disabled.
 
 Check before closing: with the reader unpowered both dots are at about 5 V. Pressing the real − takes the “−” dot to 0 V and the
 “+” dot to about 1.8 V. If it is the other way round, swap the two wires.
+
+### Wi-Fi inside the wall
+
+Between the thermostat board and the wall the signal is much weaker (−53 dBm on the desk, about −74 dBm in place). The reader picks the
+strongest access point, retries every 15 s after a drop, and opens its `CAR-nastaveni` network after 5 minutes without Wi-Fi. `/update` works
+there too, at <http://192.168.4.1/update>. **Test an update over Wi-Fi before you close the thermostat.** `/api/state` reports `start` (reset reason), `wifi_vypadku`
+(drops), `wifi_nejdele_s` (longest reconnect) and `wifi_duvod` (last disconnect reason).
 
 ## Web, JSON and CSV
 

@@ -11,7 +11,7 @@ struct H{uint64_t t;int l;}; std::vector<H> R; size_t ri=0;
 void posun(uint64_t us){uint64_t k=VT+us;while(ri<R.size()&&R[ri].t<=k){VT=R[ri].t;LV=R[ri].l;ri++;if(ISR){if(IE)ISR();else PEND=true;}}VT=k;}
 static void smycka(uint64_t us){uint64_t k=VT+us;while(VT<k)loop();}
 #ifdef SIM_SPANEK
-uint32_t SPANKU=0,PROBUZENI=600;int TLAC=0,TLACU=0,VYKON=-1;bool TLAC_OK=false;void pripravTlacitka(){TLAC_OK=true;}void vykonRadia(bool p){VYKON=p;}void tlacitko(int s){if(s&&s!=TLAC)TLACU+=s>0?1:100;TLAC=s;}
+uint32_t SPANKU=0,PROBUZENI=600;int TLAC=0,TLACU=0,VYKON=-1;bool TLAC_OK=false,ADRESA=false;bool cekaNaAdresu(){return ADRESA;}void pripravTlacitka(){TLAC_OK=true;}void vykonRadia(bool p){VYKON=p;}void tlacitko(int s){if(s&&s!=TLAC)TLACU+=s>0?1:100;TLAC=s;}
 void spiDoHrany(uint32_t us,bool uroven){SPANKU++;if(!WiFi.vyple||PROBUZENI>5000)abort();auto s=ISR;ISR=nullptr;uint64_t k=VT+us;if(LV!=(int)uroven)k=VT;else for(size_t i=ri;i<R.size()&&R[i].t<=k;i++)if(R[i].l!=(int)uroven){k=R[i].t;break;}
   posun(k-VT+PROBUZENI/2+rand()%(PROBUZENI/2+1));ISR=s;PEND=false;}
 #endif
@@ -83,6 +83,12 @@ int main(int,char**v){ std::string m=v[1];
   if(m=="vykon"){ // krátký výpadek výkon nezvedne, delší ho po 15 s střídá
     WiFi.ZIVA=true;linka(1000000,300);setup();TVRDIM(VYKON==0);smycka(100000000);TVRDIM(VYKON==0&&!plnyVykon);WiFi.ZIVA=false;WiFi.spojen=false;smycka(14000000);TVRDIM(VYKON==0);WiFi.spojen=true;smycka(60000000);TVRDIM(VYKON==0);
     WiFi.spojen=false;smycka(16000000);TVRDIM(VYKON==1);smycka(15100000);TVRDIM(VYKON==0);smycka(15100000);TVRDIM(VYKON==1);WiFi.spojen=true;smycka(60000000);TVRDIM(VYKON==1&&ma(stavJ(),"\"plny_vykon\":true"));}
+  if(m=="slabe"){ // 31. 12.: důvod 34 a knihovna to znovu nezkusila. Slabý signál sám výkon nezvedá: na zdi se s ním deska ztratila
+    WiFi.ZIVA=true;WiFi.sila=-80;linka(1000000,300);setup();smycka(70000000);TVRDIM(VYKON==0);
+    WiFi.ZIVA=false;WiFi.spojen=false;int b=WiFi.beginu;smycka(1000000);TVRDIM(WiFi.beginu==b+1);smycka(46000000);TVRDIM(WiFi.beginu==b+4&&VYKON==1); // každých 15 s nový pokus jiným výkonem
+    WiFi.spojen=true;smycka(60000000);TVRDIM(VYKON==1);TVRDIM(ma(stavJ(),"\"wifi_vypadku\":1,\"wifi_nejdele_s\":47,")&&ma(stavJ(),"\"start\":0"));}
+  if(m=="dhcp"){ // přidružená deska čeká na adresu 17 s: pokus se nesmí po 15 s utnout
+    WiFi.ZIVA=true;linka(1000000,100);setup();smycka(1000000);WiFi.ZIVA=false;WiFi.spojen=false;ADRESA=true;int o=WiFi.odp;smycka(39000000);TVRDIM(WiFi.odp==o);smycka(2000000);TVRDIM(WiFi.odp==o+1);}
   if(m=="setpoint"){ // termostat drží 22,0; zpětná vazba proti jeho modelu je v tlacitka.cpp
     WiFi.ZIVA=true;strcpy(nast.klic,"heslo1234");nast.soucet=soucet();memcpy(EE,&nast,sizeof nast);linka(1000000,900);setup();TVRDIM(TLAC_OK);smycka(130000000);
     auto post=[&](const char*k,const char*v){web.a[k]=v;web.get("/api/setpoint");web.a.clear();return web.kod;};
@@ -90,7 +96,7 @@ int main(int,char**v){ std::string m=v[1];
     for(auto x:{"","abc","20x","11.8","23.2","-20","nan","inf","1e9","20,4"})TVRDIM(post("c",x)==400);smycka(20000000);TVRDIM(!TLACU&&rizeni.stav==Nastavovac::KLID);
     TVRDIM(post("c","22")==202);smycka(17000000);TVRDIM(ma(stavJ(),"\"rizeni\":\"hotovo\"")&&!TLACU);
     TVRDIM(post("c","20.4")==202);web.a["usni"]="55";TVRDIM(ma(stavJ(),"\"usni_s\":0"));web.a.clear();for(int i=0;i<180&&!TLAC;i++)smycka(100000);TVRDIM(TLAC==-1&&TLACU==100);smycka(300000);TVRDIM(!TLAC); // stisk mínus a hned puštěný
-    smycka(120000000);auto j=stavJ();TVRDIM(ma(j,"\"rizeni\":\"chyba\"")&&ma(j,"nereaguje")&&ma(j,"\"cil_c\":20.4"));TVRDIM(TLACU==600&&!TLAC);
+    smycka(120000000);auto j=stavJ();TVRDIM(ma(j,"\"rizeni\":\"chyba\"")&&ma(j,"nereaguje")&&ma(j,"\"cil_c\":20.4"));TVRDIM(TLACU==1400&&!TLAC);
     int t=TLACU;TVRDIM(post("c","22.8")==202);for(int i=0;i<180&&!TLAC;i++)smycka(100000);TVRDIM(TLAC==1);TVRDIM(post("stop","1")==202);smycka(100000);TVRDIM(!TLAC&&ma(stavJ(),"zruseno"));smycka(30000000);TVRDIM(TLACU==t+1);
     memset(nast.klic,0,33);TVRDIM(post("c","20")==403&&ma(stavJ(),"\"rizeni\":null"));R.resize(ri);strcpy(nast.klic,"heslo1234");smycka(30000000);TVRDIM(post("c","20")==202);smycka(1000000);TVRDIM(ma(stavJ(),"nehlasi")&&TLACU==t+1);
     TVRDIM(dek.chyb<=1&&jsonN<sizeof json);} // linka uříznutá uprostřed zprávy = jedna chyba

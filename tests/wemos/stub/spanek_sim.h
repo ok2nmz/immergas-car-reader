@@ -7,3 +7,4 @@ static const bool MA_TLACITKA = true;
 void pripravTlacitka();
 void tlacitko(int smer);
 void vykonRadia(bool plny);
+bool cekaNaAdresu();

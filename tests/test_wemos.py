@@ -40,7 +40,7 @@ def test_nastavovani_tlacitky(tmp_path):
     assert r.returncode == 0, r.stdout[:2000]
 
 
-@pytest.mark.parametrize("pripad", ["spanek", "vykon", "setpoint", "bezna", "klid", "historie", "radio", "radio2", "wifi"])
+@pytest.mark.parametrize("pripad", ["spanek", "vykon", "slabe", "dhcp", "setpoint", "bezna", "klid", "historie", "radio", "radio2", "wifi"])
 def test_spanek_celeho_cipu(tmp_path_factory, pripad):
     """Totéž s lehkým spánkem, jak ho má ESP32-C3."""
     p = tmp_path_factory.getbasetemp() / "spanek"

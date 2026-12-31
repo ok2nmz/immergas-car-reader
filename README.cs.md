@@ -46,6 +46,16 @@ Novější verze s ESP32-C3 na zadní straně desky termostatu a stránka s nast
 
 ![Detail ESP32-C3 a destičky](docs/esp32-c3-closeup.jpg)
 
+**Proč ESP32-C3:** čtečka je hned za čidlem termostatu a svým teplem ho klame. ESP8266 zvedal údaj skoro o 4 °C. ESP32-C3 umí s vypnutou
+Wi-Fi uspat celý čip a přitom zachytit každou změnu na lince, takže má hřát mnohem míň. Zbylé zahřívání zatím není změřené.
+
+![Schéma: ESP32-C3, vstupní dělič a dva obvody tlačítek](docs/esp32-c3-wiring.svg)
+
+**Proč je u tranzistorů kondenzátor 1 µF:** s odporem 470 kΩ tvoří derivační článek, který pustí jen hranu. Hradlo vyskočí na 3,3 V, tlačítko
+se stiskne a asi za půl sekundy se samo pustí. I kdyby se program zasekl nebo pin zůstal trvale nahoře, termostat uvidí **jeden krátký
+stisk, ne trvale držené tlačítko**. Tahle ochrana nezávisí na programu, proto ho nevynechávej. Stisk mění teplotu o 0,1 °C, spolehlivě jde
+200 ms stisk a 500 ms mezera (50 z 50), takže 1 °C odejde asi za 7 s.
+
 ## Zapojení
 
     bod 2, výstup přijímače ── 10 kΩ ───┬── vstup (ESP8266: GPIO12, ESP32-C3: GPIO3)
