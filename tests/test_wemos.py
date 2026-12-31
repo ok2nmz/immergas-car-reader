@@ -75,6 +75,15 @@ def test_heslo_se_nikde_nevypisuje():
         assert "nast.klic" not in v and "nast.heslo" not in v.replace("nast.heslo[0] ?", ""), v
 
 
+def test_nahravani_pres_wifi_dostane_sve_hlavicky():
+    # collectHeaders v ESP32 WebServer nahrazuje dřívější seznam. HTTPUpdateServer porovnává Origin s Host, jinak vrátí 401.
+    slozka = ZDE.parents[1] / "firmware/car_wemos"
+    c3 = (slozka / "deska.h").read_text(encoding="utf-8").split("CONFIG_IDF_TARGET_ESP32C3")[1]
+    seznam, n = re.search(r"\*h\[\] = \{(.*?)\};\s*w\.collectHeaders\(h, (\d+)\);", c3).groups()
+    assert re.findall(r'"([\w-]+)"', seznam) == ["X-CAR", "Origin", "Host"] and int(n) == 3
+    assert (slozka / "car_wemos.ino").read_text(encoding="utf-8").count("collectHeaders") == 0
+
+
 def test_vstup_nikdy_neni_vystup():
     slozka = ZDE.parents[1] / "firmware/car_wemos"
     kod = "".join((slozka / x).read_text(encoding="utf-8") for x in ("car_wemos.ino", "deska.h", "car_dekoder.h"))
@@ -85,7 +94,7 @@ def test_vstup_nikdy_neni_vystup():
     kod, tlac = kod[:i] + kod[j:], kod[i:j]
     assert re.findall(r"pinMode\(([^)]*)\)", tlac) == ["p, OUTPUT"] and "for (uint8_t p : {TLAC_PLUS, TLAC_MINUS})" in tlac and "VSTUP" not in tlac
     assert re.findall(r"digitalWrite\((\w+)", tlac) == ["p", "TLAC_PLUS", "TLAC_MINUS"]
-    assert "TLAC_PLUS = 5, TLAC_MINUS = 10;" in kod
+    assert "TLAC_PLUS = 0, TLAC_MINUS = 1;" in kod
     assert re.findall(r"pinMode\(([^)]*)\)", kod) == ["VSTUP, INPUT"]
     assert not re.search(r"digitalWrite|analogWrite|GPOS|GPES|GPIO_OUT|GPIO_ENABLE|gpio_set(?!_intr_type)|gpio_pull|gpio_config|gpio_reset|ledc|INPUT_PULL|tone\(", kod)
     assert re.findall(r"VSTUP = (\d+);", kod) == ["12", "3"]

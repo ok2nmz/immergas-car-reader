@@ -299,8 +299,12 @@ h1{margin:0 0 4px}h2{margin:32px 0 6px;font-size:1.25rem}p{margin:6px 0}a{color:
 .k,dt{font-family:ui-monospace,monospace}dt{color:#fb7;margin-top:10px}dd{margin:0}svg{width:100%;height:110px;display:block;background:#1a1a1a}
 .b{white-space:nowrap;padding-left:14px}.b i{display:inline-block;width:17px;margin-right:2px;text-align:center;font-style:normal;font-family:ui-monospace,monospace;background:#2a2a2a;color:#888}
 .b i.j{background:#2b6b80;color:#fff}.b i.n{outline:2px solid #fb7}.b i:nth-child(4){margin-right:9px}
+#o button{font:inherit;font-size:1.6rem;width:64px;height:56px;border:0;border-radius:10px;background:#2b6b80;color:#fff}#o button:disabled{opacity:.35}
+#o #ox{font-size:1rem;width:auto;height:auto;padding:8px 14px}#oc{display:inline-block;min-width:8.5rem;text-align:center;font-size:2rem}
 @media(max-width:430px){.b i{width:13px;font-size:.85rem}}</style>
 <h1>CAR čtení</h1><p id="z">Načítám…</p>
+<div id="o" hidden><p class="s">Nastavená teplota v místnosti</p><button id="om" aria-label="Ubrat">−</button><b id="oc">–</b><button id="op" aria-label="Přidat">+</button>
+<p id="os" class="s"></p><button id="ox" hidden>Zrušit</button></div>
 <p class="s">Topná voda</p><div id="v">–</div><svg id="g1"></svg><p class="s">Pruh dole: oranžová = topení, modrá = ohřev bojleru</p>
 <table id="t"></table>
 <h2>Teplota v místnosti</h2><svg id="g2"></svg><p class="s">Zelená = v místnosti, žlutá = nastaveno</p>
@@ -310,7 +314,7 @@ h1{margin:0 0 4px}h2{margin:32px 0 6px;font-size:1.25rem}p{margin:6px 0}a{color:
 <h2>Pro integraci</h2>
 <p>HTML neparsuj, stejná data jsou jako JSON: <a href="/api/state">/api/state</a> (GET, bez hesla, stačí číst jednou za 2 až 10 s).
 Poslední půlhodina po zprávách jako CSV: <a href="/api/historie">/api/historie</a>.</p>
-<p>Zařízení jen poslouchá linku mezi termostatem CAR a kotlem Immergas. Nic nenastavuje.</p>
+<p>Zařízení linku mezi termostatem CAR a kotlem Immergas jen poslouchá, nic na ni nevysílá. Verze s ESP32-C3 umí navíc mačkat na termostatu + a −.</p>
 <dl><dt>linka_ok</dt><dd>true = platná zpráva přišla v posledních 5 s. Při false ostatním hodnotám nevěř.</dd>
 <dt>null</dt><dd>Hodnota není známá nebo je starší než 20 s. Není to nula.</dd>
 <dt>stari_ms, zprava</dt><dd>Jak dlouho je to od konce poslední platné zprávy a její bajty hexadecimálně. Zpráva chodí každých 1567 ms.</dd>
@@ -333,7 +337,7 @@ const $=i=>document.getElementById(i),P=[['Venku','venku_c',' °C'],['Kotel','st
 ['Termostat chce topit','car_zada_topeni',''],['Režim termostatu','rezim',''],['Nastaveno','setpoint_c',' °C'],['V místnosti','mistnost_c',' °C'],['Požadavek na vodu, surově','pozadavek_raw',''],
 ['Teplá voda, nastaveno','tuv_nastaveno_c',' °C'],['Čas','cas',''],['Zpráv / chyb / ztrát','c','']],
 N=['teplá voda / požadavek','místnost / setpoint','druh, režim a topení','venku, spodek','venku, vršek','topná voda, spodek','stav a vršek vody'];
-let D=null,T0=0,cyk=-1,min={},kdy={},V=[],M=[],S=[],O=[];
+let C=null,cekani=0,hlaska='',hlasOd=0,T0=0,D=null,cyk=-1,min={},kdy={},V=[],M=[],S=[],O=[];
 function bajty(z){const b=z.split(' ').map(x=>parseInt(x,16)),d=b[2]&3,o=min[d],ted=Date.now();min[d]=b;$('h').textContent=z;
 const t=$('m');t.textContent='';b.forEach((x,i)=>{const r=t.insertRow();r.insertCell().textContent=(i+1)+'  '+N[i];const h=r.insertCell();h.className='k';h.textContent=z.split(' ')[i];
 r.insertCell().textContent=x;const c=r.insertCell();c.className='b';for(let k=7;k>=0;k--){const e=document.createElement('i'),v=x>>k&1,q=(i<2?d:'')+'_'+i+'_'+k;
@@ -352,13 +356,27 @@ e('text',{x:4,y:h-(pruh?10:4),fill:'#aaa','font-size':12},'před '+Math.round((t
 function kresli(){graf('g1',[[V,'#7cf']],2,1);graf('g3',[[O,'#c9f']],1,0);graf('g2',[[S,'#ec5'],[M,'#7d9']],1,0)}
 function stari(){const z=$('z');if(!D)return;const m=D.stari_ms==null?null:Math.round(D.stari_ms+performance.now()-T0);z.className=D.linka_ok&&m<5000?'':'x';
 z.textContent=(D.linka_ok&&m<5000?'Linka v pořádku. ':'Žádná platná data z linky. Úroveň na vstupu: '+D.uroven+'. ')+(m==null?'':'Poslední zpráva před '+(m<10000?m+' ms':Math.round(m/1000)+' s')+'.')}
+// Nastavená teplota: kliknutí jen mění cíl C, pošle se až po chvilce klidu. Na jméno a heslo se zeptá sám prohlížeč.
+const rekni=x=>{hlaska=x;hlasOd=Date.now()},st=x=>x==null?'–':x.toFixed(1).replace('.',',')+' °C';
+function ovladani(){if(Date.now()-hlasOd>8000)hlaska='';const d=D,z=!d||!d.linka_ok||d.setpoint_c==null;if(d)$('o').hidden=d.rizeni==null;
+const b=d&&d.rizeni=='bezi';$('om').disabled=$('op').disabled=z;$('ox').hidden=!b;$('oc').textContent=d?st(C!=null?C:b?d.cil_c:d.setpoint_c):'–';
+$('os').textContent=!d?'':hlaska||(z?'Bez platných dat z linky nejde nastavovat.':C!=null?'Za chvilku pošlu…':b?'Nastavuji, na termostatu je teď '+st(d.setpoint_c)+'. Trvá to i několik minut.':
+d.rizeni_duvod=='zruseno'?'Zrušeno.':d.rizeni=='chyba'?'Nepovedlo se nastavit '+st(d.cil_c)+': '+d.rizeni_duvod:d.rizeni=='hotovo'&&d.rizeni_duvod?'Hotovo, '+d.rizeni_duvod+'.':'Platí do dalšího přepnutí programu na termostatu.')}
+function zmen(s){if(!D||D.setpoint_c==null)return;const n=Math.round(((C!=null?C:D.rizeni=='bezi'?D.cil_c:D.setpoint_c)+s*.2)*5)/5;
+if(n<12||n>23)rekni('Na dálku jde nastavit jen 12 až 23 °C.');else{hlaska='';C=n;clearTimeout(cekani);const od=Date.now();
+// Uspaný telefon nebo výpadek: starý klik se už neposílá.
+cekani=setTimeout(()=>{if(D&&D.linka_ok&&D.setpoint_c!=null&&performance.now()-T0<6000&&Date.now()-od<5000)return posli('c='+n.toFixed(1));C=null;rekni('Neodesláno, zkus to znovu.');ovladani()},1500)}ovladani()}
+async function posli(q){const c=C;try{const r=await fetch('/api/setpoint?'+q,{method:'POST',headers:{'X-CAR':'1'},signal:AbortSignal.timeout(60000)});
+if(r.status==202){hlaska='';if(D)Object.assign(D,await r.json())}else rekni(r.status==401?'Bez správného hesla nejde nastavovat. Jméno je car, heslo to pro nahrávání.':await r.text())}
+catch(e){rekni('Čtečka neodpověděla, zkus to znovu.')}if(C==c)C=null;ovladani()}
+$('om').onclick=()=>zmen(-1);$('op').onclick=()=>zmen(1);$('ox').onclick=()=>{clearTimeout(cekani);C=null;posli('stop=1')};
 async function f(){try{const d=await(await fetch('/api/state',{signal:AbortSignal.timeout(4000)})).json();D=d;T0=performance.now();
 d.c=[d.cyklu,d.chyb,d.ztrat].join(' / ');$('v').textContent=d.topna_voda_c==null?'–':d.topna_voda_c.toFixed(1)+' °C';
 const t=$('t');t.textContent='';for(const[n,k,u]of P){const r=t.insertRow();r.insertCell().textContent=n;
 let v=d[k];if(v=='asi bojler')v='ohřev bojleru';if(v===true)v='ano';if(v===false)v='ne';r.insertCell().textContent=v==null||v===''?'–':v+u}
 if(d.linka_ok&&d.zprava&&d.cyklu!=cyk){cyk=d.cyklu;pridej(d.uptime_s-d.stari_ms/1000,bajty(d.zprava))}kresli();
-if(!d.linka_ok){$('h').textContent='–';$('m').textContent=''}stari()}
-catch(e){D=null;$('z').className='x';$('z').textContent='Čtečka neodpovídá';$('v').textContent='–';$('t').textContent='';$('h').textContent='–';$('m').textContent=''}setTimeout(f,1000)}
+if(!d.linka_ok){$('h').textContent='–';$('m').textContent=''}stari();ovladani()}
+catch(e){D=null;$('z').className='x';$('z').textContent='Čtečka neodpovídá';$('v').textContent='–';$('t').textContent='';$('h').textContent='–';$('m').textContent='';ovladani()}setTimeout(f,1000)}
 setInterval(stari,100);
 fetch('/api/historie').then(r=>r.text()).then(x=>{const l=x.trim().split('\n').slice(1).map(r=>r.split(','));const n=[V,M,S];V=[];M=[];S=[];O=[];
 for(const r of l)if(r.length==11)pridej(+r[1],r.slice(2,9).map(y=>parseInt(y,16)));kresli()}).catch(()=>{}).finally(f)</script></html>)html";

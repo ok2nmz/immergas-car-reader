@@ -67,8 +67,9 @@ typedef HTTPUpdateServer Aktualizace;
 static inline bool IRAM_ATTR urovenVstupu() { return (REG_READ(GPIO_IN_REG) >> VSTUP) & 1; }
 static inline uint64_t cas64() { return esp_timer_get_time(); }  // běží správně i přes lehký spánek
 static inline void chciHlavicku(WebovyServer &w) {
-  static const char *h[] = {"X-CAR"};
-  w.collectHeaders(h, 1);
+  // Seznam nahrazuje ten z knihovny pro /update. Bez Origin a Host by každé nahrání přes Wi-Fi odmítla.
+  static const char *h[] = {"X-CAR", "Origin", "Host"};
+  w.collectHeaders(h, 3);
 }
 static inline void setriEnergii() { setCpuFrequencyMhz(80); }  // nejméně, s čím jde Wi-Fi
 // Menší výkon stačí, míň hřeje a některé desky SuperMini se na plný ani nepřipojí. Volat po každém zapnutí rádia.
@@ -81,8 +82,9 @@ static inline bool umiSpat() { return true; }
 // Tranzistory paralelně k tlačítkům + a − na desce termostatu. S linkou ke kotli spojené nejsou.
 // Každé hradlo budí kondenzátor, takže i zaseknutý výstup udělá jen jeden krátký stisk.
 static const bool MA_TLACITKA = true;
-// Piny bez pull-upu po resetu. GPIO6 ho má a při každém zapnutí by sám stiskl tlačítko.
-static const uint8_t TLAC_PLUS = 5, TLAC_MINUS = 10;
+// Piny, které jsou po zapnutí a resetu úplně v klidu (datasheet ESP32-C3, tab. 2-1 a 2-2), na stejné straně jako 5V, G a 3.
+// Ne GPIO6 (pull-up by při každém zapnutí sám stiskl tlačítko) ani GPIO2 (rozhoduje o startu čipu).
+static const uint8_t TLAC_PLUS = 0, TLAC_MINUS = 1;
 static inline void pripravTlacitka() {
   for (uint8_t p : {TLAC_PLUS, TLAC_MINUS}) {
     pinMode(p, OUTPUT);

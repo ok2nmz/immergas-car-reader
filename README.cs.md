@@ -21,8 +21,8 @@ Podrobnosti jsou anglicky v [README.md](README.md), popis protokolu v [PROTOCOL.
 > Neoficiální projekt bez vazby na Immergas a Honeywell.
 
 **Ověřeno jen na jednom kotli a jednom termostatu** (deska Honeywell CS0164F, procesor ST62T40B). Typ kotle není ověřený ze
-štítku. ESP32-C3 je odsimulované a přeložené, na čipu nezkoušené. Umí navíc úsporný spánek a dálkové nastavení
-teploty tlačítky + a −; popis, schéma a zapojení jsou v [README.md](README.md#esp32-c3-lower-power-and-remote-setpoint).
+štítku. ESP32-C3 od 31. 12. 2026 čte živou linku a umí i dálkově nastavit teplotu v místnosti tlačítky + a − (ze stránky
+i přes API), takže z termostatu dělá Wi-Fi termostat. Navíc má úsporný spánek, jeho skutečný odběr zatím není změřený; popis, schéma a zapojení jsou v [README.md](README.md#esp32-c3-lower-power-and-remote-setpoint).
 
 ## Co čte
 Teplotu topné vody a venkovní teplotu, teplotu v místnosti a její nastavení, nastavení teplé vody, požadavek na topení, režim
@@ -37,6 +37,14 @@ termostatu (názvy režimů nejsou ověřené na displeji) a stav kotle (klid, t
 | ![Čtečka a powerbanka nad otevřeným termostatem](docs/reader-installed.jpg) První noc na powerbance | ![Web s teplotami](docs/web-values.png) Webová stránka |
 
 ![Web se sedmi bajty zprávy po bitech](docs/web-message.png)
+
+Novější verze s ESP32-C3 na zadní straně desky termostatu a stránka s nastavením teploty (hodnoty jsou vymyšlené):
+
+| | |
+|---|---|
+| ![ESP32-C3 a destička se součástkami na desce termostatu](docs/esp32-c3-installed.jpg) | ![Stránka s tlačítky minus a plus](docs/web-setpoint.png) |
+
+![Detail ESP32-C3 a destičky](docs/esp32-c3-closeup.jpg)
 
 ## Zapojení
 
@@ -57,10 +65,11 @@ předepsaných 3,3 V a čtečka bez napájení může stáhnout linku a vyvolat 
 zatím jen spočítaný a na živé lince nevyzkoušený. Po každé změně zapojení vypni čtečku na
 několik minut a sleduj, jestli termostat nehlásí `CON` nebo `E31`.
 
-## Možné řešení: napájení volným párem (nevyzkoušené)
+## Napájení volným párem
 
 Powerbanka vydrží jen dny. Pokud v kabelu ke kotli zbývají dvě volné žíly, můžou čtečku napájet.
-**Zatím to nikdo nepostavil ani nezměřil.** Co ukazují návody Immergas:
+**Naše ESP32-C3 takhle od 31. 12. 2026 běží** (dlouhodobá zkušenost chybí): samostatný zdroj 24 V DC na DIN lištu u kotle, pomalá
+pojistka (v plánu 160 mA), snižující měnič nastavený asi na 5,2 V a asi 15 m volného páru. Napájení zevnitř kotle vyzkoušené není. Co ukazují návody Immergas:
 
 | Místo v kotli (návody Victrix Zeus 20-27 a Zeus 27) | Co to je | Použít? |
 |---|---|---|

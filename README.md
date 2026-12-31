@@ -1,13 +1,13 @@
 # immergas-car-reader
 
-A passive, read-only Wi-Fi reader for **Immergas gas boilers** with the older **CAR** remote control
-(*Comando Amico Remoto*) on a two-wire link.
+Turns the older **CAR** remote control (*Comando Amico Remoto*) of **Immergas gas boilers** into a Wi-Fi thermostat: read the
+boiler and room values, and with an ESP32-C3 also change the room temperature remotely.
 
 **This is not an official Immergas product.** It is an independent hobby project, not made, endorsed or supported by Immergas.
 
 An ESP8266 listens to the receiver output inside the thermostat and serves the decoded values
-as a web page, JSON and CSV. It never transmits on the link. On an ESP32-C3 it can optionally
-press the thermostat's own + and − buttons, see [ESP32-C3](#esp32-c3-lower-power-and-remote-setpoint).
+as a web page, JSON and CSV. It never transmits on the link. On an ESP32-C3 it can also
+press the thermostat's own + and − buttons, from the web page or the API, see [ESP32-C3](#esp32-c3-lower-power-and-remote-setpoint).
 
 Česká verze: [README.cs.md](README.cs.md) · Protocol description: [PROTOCOL.md](PROTOCOL.md)
 
@@ -34,7 +34,7 @@ and board revisions are untested and may differ.
 
 | | WeMos D1 (ESP8266) | ESP32-C3 SuperMini |
 |---|---|---|
-| State | has read a live link | **compiles only, never run on a chip** |
+| State | has read a live link | has read a live link and changed the setpoint |
 | Input | GPIO12 (labelled D6, D12 or MISO) | GPIO3 |
 
 ## What it reads
@@ -58,6 +58,13 @@ tank temperature. How sure each value is: [PROTOCOL.md](PROTOCOL.md).
 | ![Reader and power bank above the open thermostat](docs/reader-installed.jpg) First night, on a power bank | ![Web page with temperatures](docs/web-values.png) The web page (in Czech) |
 
 ![Web page with the seven message bytes shown bit by bit](docs/web-message.png)
+
+The newer build with an ESP32-C3, glued to the back of the thermostat board, and its page with the setpoint buttons
+(values made up):
+
+| | |
+|---|---|
+| ![ESP32-C3 and a small prototype board on the back of the thermostat board](docs/esp32-c3-installed.jpg) | ![Web page with minus and plus buttons for the room setpoint](docs/web-setpoint.png) |
 
 ## Wiring
 
@@ -83,10 +90,12 @@ traced from photographs and **not verified with an ohmmeter**. Check every point
 - Keep the reader and its supply away from the thermostat's temperature sensor. Their heat can distort the room reading.
 - Power the reader from its own 5 V USB supply or a power bank, not from the thermostat board.
 
-## Possible solution: power over the spare pair (untested)
+## Power over the spare pair
 
 A power bank only lasts for days. If the cable to the boiler has two spare wires, they can carry power for the reader.
-**Nobody has built or measured this yet.** What the Immergas manuals show:
+**Our ESP32-C3 now runs this way** (since 31 December 2026, so without long-term experience): a separate 24 V DC DIN-rail supply next to
+the boiler, a slow fuse (160 mA planned), a step-down module set to about 5.2 V, about 15 m of spare pair, and a 470–1000 µF capacitor
+planned at the reader. Power taken from inside the boiler remains untested. What the Immergas manuals show:
 
 | Place in the boiler (Victrix Zeus 20-27 and Zeus 27) | What it is | Use it? |
 |---|---|---|
@@ -131,7 +140,7 @@ core 3.1.2 and ESP32 core 4.0.0.
     arduino-cli compile -b esp8266:esp8266:d1_mini firmware/car_wemos
     arduino-cli upload  -b esp8266:esp8266:d1_mini -p <port> firmware/car_wemos
 
-ESP32-C3 (untested on hardware): use the board
+ESP32-C3: use the board
 `esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs,FlashSize=4M,FlashMode=dio`.
 
 If an ESP8266 does not enter flashing mode by itself, hold GPIO0 at GND while plugging it in. Check which label GPIO0 has on
@@ -155,7 +164,9 @@ the internet. It contacts `pool.ntp.org` for the time; the time zone is fixed to
 
 ## ESP32-C3: lower power and remote setpoint
 
-**State: simulated and compiled, not yet run on a chip.** Wiring is drawn from photos and not measured.
+**State: running on one live installation since 31 December 2026.** Reading worked without a decoding error in the first 700
+messages, and the first remote changes (up 0.4 °C and back) took about 50 s each. Not verified yet: how long the chip really sleeps, its
+power draw, and long-term operation.
 
 The reader sits next to the room sensor, so its own heat falsifies the temperature. An always-on ESP8266 behind the thermostat
 raised the reading by almost 4 °C in our installation. Two things help:
@@ -173,14 +184,26 @@ Any remaining offset can be removed with the thermostat's own sensor correction 
 
 ![Gold test dots for + and − on the thermostat board](docs/button-points.jpg)
 
+![Close-up of the ESP32-C3 and the prototype board with the parts](docs/esp32-c3-closeup.jpg)
+
+All wires leave on one side of the board: `5V`, `G`, `3` (link input), `1` (−) and `0` (+). GPIO0 and GPIO1 stay quiet at reset.
+**Do not use GPIO6** (its pull-up presses the button at every reset) or GPIO2 (it selects the boot mode).
+
+The drawing shows 100 kΩ in series with the input. The installation in the photos uses **33 kΩ**, which gives a larger swing. By
+calculation the input then exceeds 3.3 V with only microamps flowing, and the link kept working with the reader unpowered. 100 kΩ loads the
+link less.
+
 Each button gets a 2N7002 in parallel, so the real buttons keep working. The gate is driven **through a 1 µF ceramic capacitor (X7R)**: a pin
 stuck high then gives one short press instead of holding the button. Do not leave the capacitor out.
 
     curl -u car:<update password> -H "X-CAR: 1" -X POST "http://<address>/api/setpoint?c=20.4"
     curl -u car:<update password> -H "X-CAR: 1" -X POST "http://<address>/api/setpoint?stop=1"
 
+The web page has − and + buttons too. They change the target in 0.2 °C steps, send it once after a short pause, and the browser asks
+for the user `car` and the update password.
+
 The reader presses, waits for the setpoint the thermostat itself reports on the link and corrects itself, so a missed press does
-not matter. It accepts 12 to 23 °C and stops with an error if the value does not move, moves the wrong way, or takes too long.
+not matter. One press seems to change 0.1 °C, while the link reports 0.2 °C steps. It accepts 12 to 23 °C and stops with an error if the value does not move, moves the wrong way, or takes too long.
 Watch `rizeni` (`klid` idle, `bezi` running, `hotovo` done, `chyba` error), `rizeni_duvod`, `cil_c` and `stisku` in `/api/state`.
 In automatic mode the thermostat keeps the value until its next program switch. Without an update password it is disabled.
 
