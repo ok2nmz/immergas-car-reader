@@ -165,18 +165,20 @@ the internet. It contacts `pool.ntp.org` for the time; the time zone is fixed to
 ## ESP32-C3: lower power and remote setpoint
 
 **State: running on one live installation since 31 December 2026.** Reading worked without a decoding error in the first 700
-messages. A 1 °C change is sent in about 7 s and confirmed on the link within about another 13 s. Not verified yet: how long the chip
-really sleeps, its power draw, and long-term operation.
+messages. A 1 °C change is sent in about 7 s and confirmed on the link within about another 13 s. Not verified yet: its
+power draw and long-term operation. **Whole-chip sleep does not work yet**, see below.
 
 **Why we moved from the ESP8266:** the reader sits right behind the room sensor, so its own heat falsifies the temperature. The
 always-on ESP8266 raised the reading by almost 4 °C, about 2 °C with its radio switched off most of the time (estimated). While Wi-Fi is
-off, the ESP32-C3 can put the *whole chip* to sleep and still catch every edge of the link, which the ESP8266 cannot. The goal is a
-reader the thermostat does not feel. What is left has not been measured yet. Two things help:
+off, the ESP32-C3 should be able to put the *whole chip* to sleep and still catch every edge of the link, which the ESP8266 cannot. The
+goal is a reader the thermostat does not feel. What is left has not been measured yet. Two things help:
 
 - `GET /api/state?usni=55` lets the reader switch Wi-Fi off for 55 s after the answer (10 to 120 s). `usni_s` says for how long
   it really will, 0 means it stays awake. The link is still decoded. Fetch missed rows with `/api/historie?od=<uptime_s>`.
-- On the ESP32-C3 the whole chip then light-sleeps and wakes on every edge of the link. `spanek_pct` shows how much it slept.
-  It does not sleep while USB is connected.
+- Letting the whole ESP32-C3 light-sleep between edges is **switched off for now**: on the real board it restarted the chip after about six
+  seconds (594 short sleeps), without a crash record. We do not know why yet; ideas are welcome. Until then only Wi-Fi goes off and
+  `spanek_pct` stays 0. For experiments, `GET /api/pad?spat=1` (user `car`, update password, header `X-CAR: 1`) enables it until the next restart
+  and `/api/pad` shows where the program was before the last restart.
 
 Any remaining offset can be removed with the thermostat's own sensor correction (parameter `Son`).
 

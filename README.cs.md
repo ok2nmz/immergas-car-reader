@@ -46,8 +46,9 @@ Novější verze s ESP32-C3 na zadní straně desky termostatu a stránka s nast
 
 ![Detail ESP32-C3 a destičky](docs/esp32-c3-closeup.jpg)
 
-**Proč ESP32-C3:** čtečka je hned za čidlem termostatu a svým teplem ho klame. ESP8266 zvedal údaj skoro o 4 °C. ESP32-C3 umí s vypnutou
-Wi-Fi uspat celý čip a přitom zachytit každou změnu na lince, takže má hřát mnohem míň. Zbylé zahřívání zatím není změřené.
+**Proč ESP32-C3:** čtečka je hned za čidlem termostatu a svým teplem ho klame. ESP8266 zvedal údaj skoro o 4 °C. ESP32-C3 by měl umět
+s vypnutou Wi-Fi uspat celý čip a přitom zachytit každou změnu na lince. **Tenhle spánek je zatím vypnutý**, na skutečné desce čip asi po
+šesti sekundách restartoval a příčinu neznáme. Vypíná se tedy jen Wi-Fi. Zbylé zahřívání zatím není změřené.
 
 ![Schéma: ESP32-C3, vstupní dělič a dva obvody tlačítek](docs/esp32-c3-wiring.svg)
 

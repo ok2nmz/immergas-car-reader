@@ -71,6 +71,7 @@ static uint32_t spat = 0, spatOd = 0, usnulo = 0, bezUsni = 0, webOd = 0;  // sp
 static bool wifiSpojeno = false;
 static uint32_t odpojenoOd = 0, wifiVypis = 0;
 static bool plnyVykon = false;  // rádio vysílá naplno, až když to slaběji nejde
+static bool vypniHned = false;  // zkouška z /api/pad
 static uint32_t vykonOd = 0;
 static uint32_t wifiVypadku = 0, wifiNejdele = 0;  // pro hledání příčin: neplánovaná odpojení, nejdelší připojování v ms
 static uint64_t spalo = 0;      // µs lehkého spánku při posledním vypnutí rádia
@@ -209,6 +210,21 @@ static void webSetpoint() {
   poslijJson(202);
 }
 
+// GET /api/pad: proč se deska naposledy zhroutila, s heslem pro nahrávání. ?spat=1 zkušebně zapne spánek celého čipu.
+static void webPad() {
+  if (!nast.klic[0]) { web.send(403, "text/plain", "nejdriv nastav heslo pro nahravani"); return; }
+  if (!web.authenticate("car", nast.klic)) { web.requestAuthentication(); return; }
+  if (web.hasArg("spat") && web.header("X-CAR") == "1") spatCely = web.arg("spat") == "1";
+  // Zkouška jednoho vypnutí Wi-Fi bez ohledu na to, kdo zrovna čte.
+  if (web.hasArg("vypni") && web.header("X-CAR") == "1" && !radioSpi && rizeni.stav != Nastavovac::BEZI) {
+    long s = web.arg("vypni").toInt();
+    spat = (s < 5 ? 5 : s > 60 ? 60 : s) * 1000;
+    spatOd = millis();
+    vypniHned = true;
+  }
+  web.send(200, "text/plain; charset=utf-8", String(spatCely ? "spanek cipu zapnuty\n" : "spanek cipu vypnuty\n") + zaznamPadu());
+}
+
 static void webStav() {
   jsonN = 0;
   uint32_t usni = 0;
@@ -254,7 +270,7 @@ static void webStav() {
   pisRizeni();
   pis("}");
   poslijJson(200);
-  if (!radioSpi) {
+  if (!radioSpi && !vypniHned) {
     spat = usni * 1000;
     spatOd = millis();
   }
@@ -332,7 +348,7 @@ Poslední půlhodina po zprávách jako CSV: <a href="/api/historie">/api/histor
 <dt>rizeni, cil_c, stisku</dt><dd>Dálkové nastavení teploty tlačítky + a − (jen ESP32-C3): klid, bezi, hotovo nebo chyba, důvod je v rizeni_duvod (při bezi: overuji = stisky odeslané, čeká se na potvrzení). POST /api/setpoint?c=20.4 (12 až 23 °C), zrušení ?stop=1, jméno car, heslo pro nahrávání a hlavička X-CAR: 1. Termostat drží hodnotu do dalšího přepnutí programu.</dd>
 <dt>plny_vykon</dt><dd>true = Wi-Fi vysílá naplno, protože se slaběji nepřipojila (jen ESP32-C3).</dd>
 <dt>wifi_vypadku, wifi_nejdele_s, wifi_duvod, start</dt><dd>Od startu: kolikrát Wi-Fi sama spadla, nejdelší připojování, číslo posledního důvodu odpojení a důvod startu podle čipu (ESP32: 1 = zapnutí, 3 = program, 9 = pokles napětí).</dd>
-<dt>spanek_pct</dt><dd>Kolik procent z posledního vypnutí Wi-Fi spal celý čip. Umí to jen ESP32-C3, jinak 0. S připojeným USB nespí.</dd>
+<dt>spanek_pct</dt><dd>Kolik procent z posledního vypnutí Wi-Fi spal celý čip. Umí to jen ESP32-C3, jinak 0. Teď je spánek čipu vypnutý, protože desku restartoval, proto 0.</dd>
 <dt>/api/historie?od=…</dt><dd>Jen řádky s uptime_s větším než zadané číslo. Po restartu čtečky začíná uptime_s od nuly.</dd>
 <dt>b4, b5, b7, stav_raw</dt><dd>Bajty kotle. Horní bity b5 a b7 a kód poruchy zatím neznáme.</dd></dl>
 <script>
@@ -444,6 +460,7 @@ static void konzole() {
 }
 
 void setup() {
+  stopaZacni();
   pinMode(VSTUP, INPUT);  // nikdy OUTPUT, nikdy INPUT_PULLUP
   pripravTlacitka();
   setriEnergii();
@@ -480,6 +497,7 @@ void setup() {
   web.on("/api/state", HTTP_GET, webStav);
   web.on("/api/historie", HTTP_GET, webHistorie);
   web.on("/api/setpoint", HTTP_POST, webSetpoint);
+  web.on("/api/pad", HTTP_GET, webPad);
   chciHlavicku(web);
   web.begin();
 }
@@ -578,7 +596,7 @@ static void hlidejWifi() {
     uspavejRadio();  // nahrávání přes /update spánek vypíná a po chybě ho nevrátí
     return;
   }
-  if (millis() - odpojenoOd > 1800000 && WiFi.softAPgetStationNum() == 0) ESP.restart();  // zabudovanou čtečku nejde snadno vypnout
+  if (millis() - odpojenoOd > 1800000 && WiFi.softAPgetStationNum() == 0) { stopa(101, odpojenoOd); ESP.restart(); }  // zabudovanou čtečku nejde snadno vypnout
   if (!apNouze) {
     if (millis() - odpojenoOd < 300000) return;
     WiFi.setAutoReconnect(false);
@@ -608,7 +626,8 @@ static void hlidejRadio() {
   if (millis() > DOSTUPNA) zahrato = true;
   if (!radioSpi && spat && millis() - spatOd >= 1000) {  // odpověď ještě odchází
     const uint8_t *vysilac = WiFi.BSSID();
-    if (WiFi.status() == WL_CONNECTED && vysilac && smiSpat(1)) {
+    if (WiFi.status() == WL_CONNECTED && vysilac && (vypniHned || smiSpat(1))) {
+      vypniHned = false;
       // Při slabém signálu a po každém dvacátém spánku se vysílač hledá znovu, třeba je už lepší.
       rychle = WiFi.RSSI() > -75 && ++probuzeni % 20;
       kanal = WiFi.channel();
@@ -616,8 +635,10 @@ static void hlidejRadio() {
       usnulo = millis();
       spalo = 0;
       radioSpi = true;
+      stopa(1);
       radioVyp();
-    } else spat = 0;
+      stopa(2);
+    } else { spat = 0; vypniHned = false; }
   }
   if (radioSpi) {
     if (millis() - usnulo < spat) return;
@@ -625,7 +646,9 @@ static void hlidejRadio() {
     spat = 0;
     radioSpi = wifiSpojeno = false;
     odpojenoOd = vykonOd = wifiVypis = usnulo = millis();
+    stopa(5);
     radioZap();
+    stopa(6);
     hledejVsude(!rychle);
     if (rychle) WiFi.begin(nast.ssid, nast.heslo, kanal, bssid);
     else WiFi.begin(nast.ssid, nast.heslo);
@@ -668,7 +691,7 @@ void loop() {
                   (unsigned)dek.chyb, (unsigned)dek.zakmitu);
   }
   tlacitko(rizeni.tik(millis(), linkaOk() && setpoint.plati() && rezim.plati(), setpoint.v, setpoint.t, rezim.v));
-  if (restartV && (int32_t)(millis() - restartV) >= 0) ESP.restart();
+  if (restartV && (int32_t)(millis() - restartV) >= 0) { stopa(102, restartV); ESP.restart(); }
   // Delší čekání = méně práce procesoru a víc příležitostí uspat rádio, čtečka pak méně hřeje.
   // Čtení linky to nezdrží: hrany bere přerušení a fronta HRAN vydrží sekundy.
   odpocin();

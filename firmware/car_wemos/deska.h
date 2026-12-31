@@ -16,6 +16,10 @@ typedef ESP8266HTTPUpdateServer Aktualizace;
 
 static inline bool IRAM_ATTR urovenVstupu() { return (GPI >> VSTUP) & 1; }
 static inline void setriEnergii() {}
+static bool spatCely = false;
+static inline String zaznamPadu() { return "jen ESP32"; }
+static inline void stopaZacni() {}
+static inline void stopa(uint32_t, uint32_t = 0) {}
 static inline void hledejVsude(bool) {}
 static inline int duvodStartu() { return ESP.getResetInfoPtr()->reason; }
 static inline void chciHlavicku(WebovyServer &) {}
@@ -57,6 +61,7 @@ static inline void hlasOdpojeni(void (*f)(int)) {
 #include <WebServer.h>
 #include <WiFi.h>
 #include <driver/gpio.h>
+#include <esp_core_dump.h>
 #include <esp_sleep.h>
 #include <esp_timer.h>
 #include <soc/gpio_reg.h>
@@ -84,11 +89,52 @@ static inline bool cekaNaAdresu() { return WiFi.STA.connected() && WiFi.status()
 static inline void setriEnergii() { setCpuFrequencyMhz(80); }  // nejméně, s čím jde Wi-Fi
 // Menší výkon stačí, míň hřeje a některé desky SuperMini se na plný ani nepřipojí. Volat po každém zapnutí rádia.
 static inline void vykonRadia(bool plny) { WiFi.setTxPower(plny ? WIFI_POWER_19_5dBm : WIFI_POWER_8_5dBm); }
+// 31. 12. 2026: s uspaným celým čipem se deska na zdi po pár sekundách restartovala. Dokud neznáme příčinu,
+// vypíná se jen Wi-Fi. Zapnout jde jen na zkoušku přes /api/pad?spat=1, po restartu je to zase vypnuté.
+static bool spatCely = false;
 #if ARDUINO_USB_CDC_ON_BOOT
-static inline bool umiSpat() { return !HWCDC::isPlugged(); }  // spánek by odpojil USB
+static inline bool umiSpat() { return spatCely && !HWCDC::isPlugged(); }  // spánek by odpojil USB
 #else
-static inline bool umiSpat() { return true; }
+static inline bool umiSpat() { return spatCely; }
 #endif
+// Kde program naposledy byl. Přežije restart, po výpadku napájení neplatí.
+RTC_NOINIT_ATTR static uint32_t stopaTed[4];  // značka, krok, čas v ms, údaj
+static uint32_t stopaMinula[4];
+static inline void stopaZacni() {
+  memcpy(stopaMinula, stopaTed, sizeof stopaMinula);
+  stopaTed[0] = 0x57A9A001;
+  stopaTed[1] = stopaTed[2] = stopaTed[3] = 0;
+}
+static inline void stopa(uint32_t krok, uint32_t udaj = 0) {
+  stopaTed[1] = krok;
+  stopaTed[2] = millis();
+  stopaTed[3] = udaj;
+}
+// Záznam posledního pádu, který si čip sám ukládá do flash. Jen adresy v programu, ne obsah paměti.
+static inline String zaznamPadu() {
+  esp_core_dump_summary_t *s = (esp_core_dump_summary_t *)malloc(sizeof(esp_core_dump_summary_t));
+  if (!s) return "malo pameti";
+  esp_err_t e = esp_core_dump_get_summary(s);
+  char q[90];
+  if (stopaMinula[0] == 0x57A9A001) snprintf(q, sizeof q, "minule krok %u v %u ms, udaj %u\n", (unsigned)stopaMinula[1], (unsigned)stopaMinula[2], (unsigned)stopaMinula[3]);
+  else strcpy(q, "stopa neni\n");
+  if (e != ESP_OK) { free(s); return String(q) + "zaznam padu neni: " + esp_err_to_name(e); }
+  char r[260], duvod[200] = "";
+  esp_core_dump_get_panic_reason(duvod, sizeof duvod);
+  snprintf(r, sizeof r, "%s\nukol %.15s pc %08x ra %08x mcause %u mtval %08x\nprogram ", duvod, s->exc_task, (unsigned)s->exc_pc,
+           (unsigned)s->ex_info.ra, (unsigned)s->ex_info.mcause, (unsigned)s->ex_info.mtval);
+  String v = String(q) + r;
+  for (int i = 0; i < 9; i++) v += (char)s->app_elf_sha256[i];
+  v += "\nzasobnik";
+  const uint32_t *z = (const uint32_t *)s->exc_bt_info.stackdump;
+  for (uint32_t i = 0; i < s->exc_bt_info.dump_size / 4 && i < sizeof s->exc_bt_info.stackdump / 4; i++)
+    if ((z[i] >= 0x42000000 && z[i] < 0x42800000) || (z[i] >= 0x40370000 && z[i] < 0x403E0000)) {
+      snprintf(r, sizeof r, " %08x", (unsigned)z[i]);
+      v += r;
+    }
+  free(s);
+  return v + "\n";
+}
 // Tranzistory paralelně k tlačítkům + a − na desce termostatu. S linkou ke kotli spojené nejsou.
 // Každé hradlo budí kondenzátor, takže i zaseknutý výstup udělá jen jeden krátký stisk.
 static const bool MA_TLACITKA = true;
@@ -115,7 +161,10 @@ static inline void spiDoHrany(uint32_t us, bool uroven) {
   gpio_wakeup_enable(p, uroven ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
   esp_sleep_enable_gpio_wakeup();
   esp_sleep_enable_timer_wakeup(us);
-  esp_light_sleep_start();
+  static uint32_t kolikrat = 0;
+  stopa(3, ++kolikrat);
+  esp_err_t e = esp_light_sleep_start();
+  stopa(4, e == ESP_OK ? esp_sleep_get_wakeup_cause() : 1000 + e);
   gpio_wakeup_disable(p);
   gpio_set_intr_type(p, GPIO_INTR_ANYEDGE);
   gpio_intr_enable(p);
