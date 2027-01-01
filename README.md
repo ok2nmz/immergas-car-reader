@@ -9,7 +9,7 @@ An ESP8266 listens to the receiver output inside the thermostat and serves the d
 as a web page, JSON and CSV. It never transmits on the link. On an ESP32-C3 it can also
 press the thermostat's own + and − buttons, from the web page or the API, see [ESP32-C3](#esp32-c3-lower-power-and-remote-setpoint).
 
-Česká verze: [README.cs.md](README.cs.md) · Protocol description: [PROTOCOL.md](PROTOCOL.md)
+Protocol description: [PROTOCOL.md](PROTOCOL.md)
 
 > ## ⚠️ Read this first
 > - **This is a gas boiler.** You open the thermostat and solder to its board. You do it entirely at your own risk.
@@ -55,7 +55,7 @@ tank temperature. How sure each value is: [PROTOCOL.md](PROTOCOL.md).
 |---|---|
 | ![CAR thermostat on the wall](docs/thermostat.jpg) The CAR thermostat | ![Thermostat board with the ST62T40B microcontroller](docs/board-chip.jpg) The board inside |
 | ![Coloured wires soldered to the board](docs/board-wires.jpg) Test wires used for decoding; the reader needs only two | ![WeMos D1 board](docs/reader-wemos.jpg) The reader, a WeMos D1 |
-| ![Reader and power bank above the open thermostat](docs/reader-installed.jpg) First night, on a power bank | ![Web page with temperatures](docs/web-values.png) The web page (in Czech) |
+| ![Reader and power bank above the open thermostat](docs/reader-installed.jpg) First night, on a power bank | ![Web page with temperatures](docs/web-values.png) The web page (made-up values) |
 
 ![Web page with the seven message bytes shown bit by bit](docs/web-message.png)
 
@@ -137,8 +137,8 @@ the link down and stop the heating, and the isolation check from the top of this
 Needs [arduino-cli](https://arduino.github.io/arduino-cli/) with the ESP8266 or ESP32 core. Builds were checked with ESP8266
 core 3.1.2 and ESP32 core 4.0.0.
 
-    arduino-cli compile -b esp8266:esp8266:d1_mini firmware/car_wemos
-    arduino-cli upload  -b esp8266:esp8266:d1_mini -p <port> firmware/car_wemos
+    arduino-cli compile -b esp8266:esp8266:d1_mini firmware/car_reader
+    arduino-cli upload  -b esp8266:esp8266:d1_mini -p <port> firmware/car_reader
 
 ESP32-C3: use the board
 `esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs,FlashSize=4M,FlashMode=dio`.
@@ -148,15 +148,15 @@ your board, it differs between WeMos versions. Disconnect the thermostat wires b
 
 ### First start
 
-1. Join the Wi-Fi network `CAR-nastaveni` with the password `carbus25` and open <http://192.168.4.1>.
+1. Join the Wi-Fi network `CAR-setup` with the password `carbus25` and open <http://192.168.4.1>.
 2. Enter your 2.4 GHz network, and optionally a password (at least 8 characters) for updates over Wi-Fi.
-3. The reader restarts. Open <http://car-cteni.local> or the address printed on the serial port (115200 baud).
+3. The reader restarts. Open <http://car-reader.local> or the address printed on the serial port (115200 baud).
 
 **`carbus25` is a public default. Change it before you build:** it is set in both `WiFi.softAP(...)` calls in
-[car_wemos.ino](firmware/car_wemos/car_wemos.ino) (and printed in one serial message). The setup network comes back whenever
+[car_reader.ino](firmware/car_reader/car_reader.ino) (and printed in one serial message). The setup network comes back whenever
 the reader has no Wi-Fi for 5 minutes. Anyone in range who knows the password could then reconfigure the reader.
 
-If you set an update password, new versions can be uploaded at `/update`, user `car`. Sending `smaz` over the serial port
+If you set an update password, new versions can be uploaded at `/update`, user `car`. Sending `clear` over the serial port
 erases the stored Wi-Fi settings.
 
 The web page and the API have no password and use plain HTTP. Keep the reader on a trusted network and do not expose it to
@@ -173,12 +173,12 @@ always-on ESP8266 raised the reading by almost 4 °C, about 2 °C with its radio
 off, the ESP32-C3 should be able to put the *whole chip* to sleep and still catch every edge of the link, which the ESP8266 cannot. The
 goal is a reader the thermostat does not feel. What is left has not been measured yet. Two things help:
 
-- `GET /api/state?usni=55` lets the reader switch Wi-Fi off for 55 s after the answer (10 to 120 s). `usni_s` says for how long
-  it really will, 0 means it stays awake. The link is still decoded. Fetch missed rows with `/api/historie?od=<uptime_s>`.
+- `GET /api/state?sleep=55` lets the reader switch Wi-Fi off for 55 s after the answer (10 to 120 s). `sleep_s` says for how long
+  it really will, 0 means it stays awake. The link is still decoded. Fetch missed rows with `/api/history?since=<uptime_s>`.
 - Letting the whole ESP32-C3 light-sleep between edges is **switched off for now**: on the real board it restarted the chip after about six
   seconds (594 short sleeps), without a crash record. We do not know why yet; ideas are welcome. Until then only Wi-Fi goes off and
-  `spanek_pct` stays 0. For experiments, `GET /api/pad?spat=1` (user `car`, update password, header `X-CAR: 1`) enables it until the next restart
-  and `/api/pad` shows where the program was before the last restart.
+  `sleep_pct` stays 0. For experiments, `GET /api/crash?sleep=1` (user `car`, update password, header `X-CAR: 1`) enables it until the next restart
+  and `/api/crash` shows where the program was before the last restart.
 
 Any remaining offset can be removed with the thermostat's own sensor correction (parameter `Son`).
 
@@ -223,7 +223,7 @@ for the user `car` and the update password.
 
 One press changes 0.1 °C, while the link reports 0.2 °C steps every 6.3 s. The reader works out how many presses it needs, sends up to 10
 in a row, then checks the setpoint the thermostat itself reports and corrects the rest, so a missed press does not matter. It accepts 12 to 23 °C and stops with an error if the value does not move, moves the wrong way, or takes too long.
-Watch `rizeni` (`klid` idle, `bezi` running, `hotovo` done, `chyba` error), `rizeni_duvod`, `cil_c` and `stisku` in `/api/state`.
+Watch `control` (`idle`, `running`, `done`, `error`), `control_reason`, `target_c` and `presses` in `/api/state`.
 In automatic mode the thermostat keeps the value until its next program switch. Without an update password it is disabled.
 
 Check before closing: with the reader unpowered both dots are at about 5 V. Pressing the real − takes the “−” dot to 0 V and the
@@ -232,45 +232,45 @@ Check before closing: with the reader unpowered both dots are at about 5 V. Pres
 ### Wi-Fi inside the wall
 
 Between the thermostat board and the wall the signal is much weaker (−53 dBm on the desk, about −74 dBm in place). The reader picks the
-strongest access point, retries every 15 s after a drop, and opens its `CAR-nastaveni` network after 5 minutes without Wi-Fi. `/update` works
-there too, at <http://192.168.4.1/update>. **Test an update over Wi-Fi before you close the thermostat.** `/api/state` reports `start` (reset reason), `wifi_vypadku`
-(drops), `wifi_nejdele_s` (longest reconnect) and `wifi_duvod` (last disconnect reason).
+strongest access point, retries every 15 s after a drop, and opens its `CAR-setup` network after 5 minutes without Wi-Fi. `/update` works
+there too, at <http://192.168.4.1/update>. **Test an update over Wi-Fi before you close the thermostat.** `/api/state` reports `start` (reset reason), `wifi_drops`
+(drops), `wifi_longest_s` (longest reconnect) and `wifi_reason` (last disconnect reason).
 
 ## Web, JSON and CSV
 
-- `/` page with values, graphs and the last message bit by bit (in Czech)
+- `/` page with values, graphs and the last message bit by bit
 - `/api/state` current values as JSON; polling every 2 to 10 s is enough
-- `/api/historie` the last messages as CSV (up to 1200, about 30 minutes, lost on restart)
+- `/api/history` the last messages as CSV (up to 1200, about 30 minutes, lost on restart)
 
 Example with made-up values:
 
 ```json
-{"cas":"2030-01-01 12:00:00","uptime_s":31,"linka_ok":true,"stari_ms":430,"zprava":"6F 01 7B F4 01 58 0A",
- "stav_kotle":"topeni","klid_s":null,"car_zada_topeni":true,"rezim":"mesicek","rezim_raw":2,"setpoint_c":22.0,
- "mistnost_c":20.0,"topna_voda_raw":600,"topna_voda_c":55.0,"venku_c":10.0,"topna_voda_odhad_c":55,"pozadavek_raw":40,
- "tuv_raw":111,"tuv_nastaveno_c":50,"stav_raw":2,"b4":244,"b5":1,"b7":10,"cyklu":19,"chyb":0,"zakmitu":0,"ztrat":0,
- "uroven":0,"rssi":-60,"pamet":30000}
+{"time":"2030-01-01 12:00:00","uptime_s":31,"link_ok":true,"age_ms":430,"message":"6F 01 7B F4 01 58 0A",
+ "boiler_state":"heating","idle_s":null,"car_heat_request":true,"mode":"moon","mode_raw":2,"setpoint_c":22.0,
+ "room_c":20.0,"heating_water_raw":600,"heating_water_c":55.0,"outdoor_c":10.0,"heating_water_est_c":55,"request_raw":40,
+ "dhw_raw":111,"dhw_setpoint_c":50,"state_raw":2,"b4":244,"b5":1,"b7":10,"cycles":19,"errors":0,"glitches":0,"drops":0,
+ "level":0,"rssi":-60,"memory":30000}
 ```
 
-`null` means unknown or older than 20 s, never zero. When `linka_ok` is false, do not trust the other values.
+`null` means unknown or older than 20 s, never zero. When `link_ok` is false, do not trust the other values.
 
 | Field | Meaning |
 |---|---|
-| `cas`, `uptime_s` | local time (empty without NTP), seconds since start |
-| `linka_ok` | a valid message arrived within 5 s |
-| `stari_ms`, `zprava` | age and bytes of the last valid message |
-| `stav_kotle`, `stav_raw` | `klid` idle, `topeni` heating, `asi bojler` hot water tank, `neznamy` unknown |
-| `klid_s` | seconds the boiler has been idle without a break |
-| `car_zada_topeni` | thermostat asks for heat |
-| `rezim`, `rezim_raw` | thermostat mode: `mesicek` moon (2), `slunicko` sun (1); both names likely, not confirmed |
-| `setpoint_c`, `mistnost_c` | room setpoint and measured room temperature |
-| `topna_voda_c`, `topna_voda_raw`, `topna_voda_odhad_c` | heating water: °C, raw number, rounded °C (older name) |
-| `venku_c` | outdoor temperature |
-| `tuv_nastaveno_c`, `tuv_raw` | hot water setting (not the tank temperature): °C, raw number |
-| `pozadavek_raw` | requested heating water temperature, raw; the scale is only estimated |
+| `time`, `uptime_s` | local time (empty without NTP), seconds since start |
+| `link_ok` | a valid message arrived within 5 s |
+| `age_ms`, `message` | age and bytes of the last valid message |
+| `boiler_state`, `state_raw` | `idle`, `heating`, `likely tank` (hot water tank), `unknown` |
+| `idle_s` | seconds the boiler has been idle without a break |
+| `car_heat_request` | thermostat asks for heat |
+| `mode`, `mode_raw` | thermostat mode: `moon` (2), `sun` (1); both names likely, not confirmed |
+| `setpoint_c`, `room_c` | room setpoint and measured room temperature |
+| `heating_water_c`, `heating_water_raw`, `heating_water_est_c` | heating water: °C, raw number, rounded °C (older name) |
+| `outdoor_c` | outdoor temperature |
+| `dhw_setpoint_c`, `dhw_raw` | hot water setting (not the tank temperature): °C, raw number |
+| `request_raw` | requested heating water temperature, raw; the scale is only estimated |
 | `b4`, `b5`, `b7` | raw boiler bytes |
-| `cyklu`, `chyb`, `zakmitu`, `ztrat` | messages, errors, glitches, buffer overruns |
-| `uroven`, `rssi`, `pamet` | input level, Wi-Fi signal, free memory |
+| `cycles`, `errors`, `glitches`, `drops` | messages, errors, glitches, buffer overruns |
+| `level`, `rssi`, `memory` | input level, Wi-Fi signal, free memory |
 
 ## Tests
 
@@ -285,11 +285,11 @@ made up. They check that the code implements [PROTOCOL.md](PROTOCOL.md), not tha
 
 ## Tools for recordings
 
-`tools/` holds the scripts used while working out the protocol. Their output is in Czech.
+`tools/` holds the scripts used while working out the protocol.
 
 - `car_monitor.py` records edges from a logic analyser through [sigrok-cli](https://sigrok.org/wiki/Sigrok-cli) into CSV.
   **Its printed bytes do not match PROTOCOL.md**: it predates the decoding and assumes the opposite bit order and polarity.
-- `car_prehled.py` and `car_cykly.py` decode such a CSV correctly. The receiver (point 2) must be on analyser channel CH2.
+- `car_overview.py` and `car_cycles.py` decode such a CSV correctly. The receiver (point 2) must be on analyser channel CH2.
 
 A logic analyser loads the line, and an unpowered one can pull it down. Use a high series resistance, never leave it
 connected unattended, and do not connect it together with the reader.

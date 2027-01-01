@@ -1,4 +1,4 @@
-"""Dekodér záznamů z car_monitor.py. Čte kanál CH2 = výstup přijímače v CAR (bod 2), bajty podle PROTOCOL.md."""
+"""Decoder for recordings from car_monitor.py. Reads channel CH2 = CAR receiver output (point 2), bytes per PROTOCOL.md."""
 import sys
 def load(p):
     H=[[],[]];N=[];end=0
@@ -8,7 +8,7 @@ def load(p):
         elif x[0]=="P": N.append((int(x[1])/1e6,x[2]))
     return H,N
 def cycles(p,EL=6144.0):
-    """CH2: klid 1, prvek aktivní = 0. Cyklus začíná po >=100 ms klidu. Bit: start(0) + 0011 -> 0, 0101 -> 1"""
+    """CH2: idle 1, active element = 0. Cycle starts after >=100 ms idle. Bit: start(0) + 0011 -> 0, 0101 -> 1"""
     H,N=load(p); h=H[1]; out=[]; i=0
     st=[k for k in range(1,len(h)) if h[k][1]==0 and h[k][0]-h[k-1][0]>100000]
     for a,b in zip(st,st[1:]+[len(h)]):

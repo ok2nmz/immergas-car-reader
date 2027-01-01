@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Sledování linky termostatu CAR logickým analyzátorem. Stačí Python 3.9+ a sigrok-cli.
+"""Monitoring the CAR thermostat link with a logic analyser. Needs Python 3.9+ and sigrok-cli.
 
-  python car_monitor.py test                     zkouška programu bez hardwaru
-  python car_monitor.py sleduj                   živé čtení, CH1 = bod 3 (vysílač termostatu), CH2 = bod 2 (přijímač)
-  python car_monitor.py rozbor zaznam_....csv    rozbor uloženého záznamu
+  python car_monitor.py test                          self-test without hardware
+  python car_monitor.py watch                         live capture, CH1 = point 3 (thermostat transmitter), CH2 = point 2 (receiver)
+  python car_monitor.py analyze recording_....csv     analyze a saved recording
 
-Při sledování nejdřív změň nastavení, pak napiš poznámku a Enter, třeba:  topeni 45
-Rozbor podle poznámek rozdělí záznam na úseky a porovná je. Konec: q a Enter.
-Program jen čte, na linku nic neposílá.
+While watching, change a setting first, then type a note and press Enter, e.g.:  heating 45
+Analysis splits the recording into segments by notes and compares them. Quit: q and Enter.
+This program only reads; it never transmits on the link.
 
-POZOR: vypisované bajty NEODPOVÍDAJÍ PROTOCOL.md. Program vznikl před rozluštěním protokolu a hádá opačné pořadí
-i polaritu bitů. Popisky RX (CH1) a TX (CH2) a očekávaný klid ve výpisu jsou proti skutečnosti prohozené. Hodí se k uložení hran do CSV, zprávy z něj čte car_prehled.py (přijímač, bod 2, musí být na CH2).
-Analyzátor bez napájení může linku stáhnout a vyvolat poruchu E31, viz README.
+WARNING: printed bytes DO NOT MATCH PROTOCOL.md. This program predates decoding the protocol and assumes the opposite bit order
+and polarity. The RX (CH1) and TX (CH2) labels and expected idle levels in the printout are swapped relative to reality. It is useful for saving edges to CSV; messages are decoded from it by car_overview.py (receiver, point 2, must be on CH2).
+An unpowered analyser can pull the link down and trigger fault E31, see README.
 """
 import argparse
 import collections
@@ -26,29 +26,29 @@ import tempfile
 import threading
 import time
 
-ELEMENT_MS = 6.144      # předpokládaná délka prvku
-GAP_US = 40_000         # delší ticho na jednom vodiči odděluje zprávy
-GLITCH_US = 1000        # kratší zákmit se ignoruje
-RATE = 20_000           # vzorků za sekundu
-MAX_US = 3_000_000      # delší "zpráva" se násilně uzavře
-MIN_LEN = 32            # kratší zpráva (pod jeden bajt) se na bajty nepřevádí
-MAX_SHOWN = 40          # nejvíc vypsaných zpráv za minutu, ukládá se vždy vše
+ELEMENT_MS = 6.144      # assumed element length
+GAP_US = 40_000         # longer silence on one wire separates messages
+GLITCH_US = 1000        # shorter glitch is ignored
+RATE = 20_000           # samples per second
+MAX_US = 3_000_000      # longer "message" is forcibly closed
+MIN_LEN = 32            # shorter message (under one byte) is not converted to bytes
+MAX_SHOWN = 40          # max printed messages per minute, everything is always saved
 NAMES = ("RX", "TX")
-IDLE = (1, 0)           # klid: RX 5 V, TX 0 V
-PATTERNS = {"opačná": {"1010": 0, "1100": 1}, "stejná": {"1000": 0, "1110": 1}}
+IDLE = (1, 0)           # idle: RX 5 V, TX 0 V
+PATTERNS = {"opposite": {"1010": 0, "1100": 1}, "same": {"1000": 0, "1110": 1}}
 
-# runs = [(aktivní 0/1, délka_us)], whole = před zprávou i po ní bylo ticho
+# runs = [(active 0/1, duration_us)], whole = silence before and after message
 Message = collections.namedtuple("Message", "ch t0 sym runs whole")
 
 
 class Edges:
-    """Z bajtů analyzátoru dělá hrany (t_us, kanál, úroveň) bez krátkých zákmitů."""
+    """Turns analyser bytes into edges (t_us, channel, level) without short glitches."""
 
     def __init__(self, rate, glitch_us=GLITCH_US):
         self.rate, self.n = rate, 0
         self.need = max(1, int(glitch_us * rate / 1e6))
         self.level = [None, None]
-        self.cand = [None, None]    # (úroveň, první vzorek)
+        self.cand = [None, None]    # (level, first sample)
         self.glitches = [0, 0]
 
     def feed(self, data):
@@ -76,17 +76,17 @@ class Edges:
 
 
 class Messages:
-    """Skládá hrany jednoho vodiče do zpráv. Původní domněnka: každý směr má vlastní hodiny (neodpovídá PROTOCOL.md)."""
+    """Assembles edges on one wire into messages. Original guess: each direction has its own clock (does not match PROTOCOL.md)."""
 
     def __init__(self, ch, element_us=ELEMENT_MS * 1000, idle=None):
         self.ch, self.el, self.idle = ch, element_us, IDLE[ch] if idle is None else idle
         self.active, self.since, self.t0, self.runs = 0, 0, 0, []
-        self.clean = False      # před zprávou bylo ticho
+        self.clean = False      # silence preceded the message
         self.edges = self.active_sum = self.forced = 0
 
     def _close(self, whole):
         runs, self.runs = self.runs, []
-        # Zaokrouhluje se každý úsek zvlášť, takže se odchylka hodin nesčítá.
+        # Each run is rounded separately so clock drift does not accumulate.
         sym = "".join(str(a) * max(1, round(d / self.el)) for a, d in runs)
         return Message(self.ch, self.t0, sym + "0" * (-len(sym) % 4), runs, whole and self.clean)
 
@@ -111,13 +111,13 @@ class Messages:
         return done
 
     def tick(self, now):
-        """Uzavře zprávu, když už je dost dlouho ticho."""
+        """Closes the message once silence has lasted long enough."""
         if self.runs and not self.active and now - self.since >= GAP_US:
             return self._close(True)
         return None
 
     def finish(self, end):
-        """Konec záznamu. Co ještě neskončilo tichem, je neúplné."""
+        """End of recording. Anything that did not end with silence is incomplete."""
         done = self.tick(end)
         if done or not (self.runs or self.active):
             return done
@@ -130,7 +130,7 @@ class Messages:
 
 
 def decode(sym, parity):
-    """Čtveřice start, data, parita, stop -> bajty, nejnižší bit první. Co nesedí, je None."""
+    """Quads start, data, parity, stop -> bytes, least significant bit first. Non-matching is None."""
     bits = [PATTERNS[parity].get(sym[i:i + 4]) for i in range(0, len(sym), 4)]
     data = []
     for i in range(0, len(bits), 8):
@@ -140,8 +140,8 @@ def decode(sym, parity):
 
 
 def score(sym):
-    """(parita, podíl čtveřic, které na ni sedí)"""
-    best = ("opačná", 0.0)
+    """(parity, fraction of quads matching it)"""
+    best = ("opposite", 0.0)
     for p in PATTERNS:
         bits, _ = decode(sym, p)
         ok = sum(b is not None for b in bits) / len(bits) if bits else 0.0
@@ -151,7 +151,7 @@ def score(sym):
 
 
 def fits(sym):
-    """Parita, když zpráva věrohodně sedí na bajty, jinak None. Krátký zákmit sedne náhodou skoro vždy."""
+    """Parity if the message credibly fits bytes, else None. A short glitch fits by chance almost always."""
     p, ok = score(sym)
     return p if len(sym) >= MIN_LEN and ok >= 0.9 else None
 
@@ -162,20 +162,20 @@ def hx(v):
 
 def describe(sym):
     if len(sym) < MIN_LEN:
-        return f"{len(sym)} prvků, příliš krátká na bajt"
+        return f"{len(sym)} elements, too short for a byte"
     p, ok = score(sym)
     if not fits(sym):
-        return f"{len(sym)} prvků, na bajty nesedí ({ok:.0%} čtveřic)"
-    return f"{len(sym)} prvků = {' '.join(map(hx, decode(sym, p)[1]))}   (parita {p}, sedí {ok:.0%})"
+        return f"{len(sym)} elements, does not fit bytes ({ok:.0%} quads)"
+    return f"{len(sym)} elements = {' '.join(map(hx, decode(sym, p)[1]))}   (parity {p}, {ok:.0%} match)"
 
 
 def byte_diff(old, new):
-    return [f"bajt {k + 1}: {hx(a)}→{hx(b)}" + (f" (desítkově {a}→{b})" if None not in (a, b) else "")
+    return [f"byte {k + 1}: {hx(a)}→{hx(b)}" + (f" (decimal {a}→{b})" if None not in (a, b) else "")
             for k, (a, b) in enumerate(zip(old, new)) if a != b]
 
 
 class Changes:
-    """Vrátí nejbližší nedávnou zprávu, když je nová jiná než posledních pár stejně dlouhých."""
+    """Returns the closest recent message when a new one differs from the last few of the same length."""
 
     def __init__(self, keep=8):
         self.keep = keep
@@ -192,13 +192,13 @@ class Changes:
 
 def show(m, near):
     head = f"[{m.t0 / 1e6:8.2f} s] {NAMES[m.ch]} "
-    out = [f"{head}{'změna' if near else 'nová '} {describe(m.sym)}", " " * len(head) + m.sym]
+    out = [f"{head}{'change' if near else 'new   '} {describe(m.sym)}", " " * len(head) + m.sym]
     if near:
         out.append(" " * len(head) + "".join("^" if a != b else " " for a, b in zip(near, m.sym)).rstrip())
     return "\n".join(out)
 
 
-# ---------- analyzátor ----------
+# ---------- analyser ----------
 def find_sigrok(path=None):
     cand = [path] if path else [shutil.which("sigrok-cli")] + [
         os.path.join(os.environ[v], "sigrok", "sigrok-cli", "sigrok-cli.exe")
@@ -206,14 +206,14 @@ def find_sigrok(path=None):
     for c in cand:
         if c and os.path.exists(c):
             return c
-    raise SystemExit('Nenašel jsem sigrok-cli. Nainstaluj ho, nebo zadej --sigrok "cesta\\sigrok-cli.exe".')
+    raise SystemExit('Could not find sigrok-cli. Install it, or pass --sigrok "path\\sigrok-cli.exe".')
 
 
 def from_sigrok(exe, rate, driver="fx2lafw"):
-    """Dává kusy vzorků, a když nic nepřichází, každé půl sekundy prázdný kus."""
+    """Yields chunks of samples, and an empty chunk every half second when nothing arrives."""
     cmd = [exe, "-d", driver, "--config", f"samplerate={rate}", "--channels", "D0,D1", "--continuous", "-O", "binary"]
-    # Vlastní vstup je nutný: sigrok-cli skončí, jakmile na jeho vstup něco přijde, tedy i poznámka z konzole.
-    # Vlastní skupina: Ctrl+C na Windows by jinak dostal i sigrok-cli.
+    # Private stdin is needed: sigrok-cli exits as soon as anything arrives on its stdin, including a console note.
+    # Own process group: otherwise Ctrl+C on Windows would also hit sigrok-cli.
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
                          creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
     q, err = queue.Queue(), collections.deque(maxlen=20)
@@ -240,7 +240,7 @@ def from_sigrok(exe, rate, driver="fx2lafw"):
                 continue
             if not data:
                 readers[1].join(2)
-                print("\nAnalyzátor přestal posílat data. Hlášení sigroku:\n  " + ("\n  ".join(err) or "žádné"))
+                print("\nAnalyser stopped sending data. sigrok messages:\n  " + ("\n  ".join(err) or "none"))
                 return
             yield data
     finally:
@@ -251,34 +251,34 @@ def from_sigrok(exe, rate, driver="fx2lafw"):
             p.kill()
 
 
-# ---------- živé sledování ----------
+# ---------- live monitoring ----------
 def status(ed, ms, ch, before, now_us):
-    """Stav každého vodiče od minulého výpisu a upozornění, když to nevypadá jako linka."""
+    """State of each wire since the last printout and warnings when it does not look like the link."""
     out, state = [f"  … {now_us / 1e6:.0f} s"], []
     span = max(1, now_us - before[2])
     for c, m in enumerate(ms):
         act = m.active_us(now_us)
         n, share = m.edges - before[c][0], (act - before[c][1]) / span
         state.append((m.edges, act, m.forced))
-        out.append(f"      {NAMES[c]}: zpráv celkem {ch.total[c]}, teď {ed.level[c]}, hran {n}, aktivní {share:.0%} času, zákmitů celkem {ed.glitches[c]}")
+        out.append(f"      {NAMES[c]}: {ch.total[c]} messages total, now {ed.level[c]}, {n} edges, active {share:.0%} of time, {ed.glitches[c]} glitches total")
         if n <= 1 and share > 0.99:
-            out.append(f"      POZOR: {NAMES[c]} je pořád {ed.level[c]}, to není klid. Zkontroluj drát a zem.")
+            out.append(f"      WARNING: {NAMES[c]} is stuck at {ed.level[c]}, not idle. Check wire and ground.")
         elif share > 0.6:
-            out.append(f"      POZOR: {NAMES[c]} má klid nejspíš obrácený. Zapisuje se správně, rozbor si s tím poradí.")
+            out.append(f"      WARNING: {NAMES[c]} idle is likely inverted. Recording is fine, analysis will handle it.")
         elif m.forced > before[c][2]:
-            out.append(f"      POZOR: {NAMES[c]} se překlápí bez přestávky. Plovoucí vstup, nebo rušení?")
+            out.append(f"      WARNING: {NAMES[c]} toggles nonstop. Floating input or interference?")
     return "\n".join(out), state + [now_us]
 
 
 def watch(chunks, rate, path, element_us, notes=None):
-    """notes = fronta poznámek z konzole, None při zkoušce."""
+    """notes = queue of console notes, None during self-test."""
     ed, ch = Edges(rate), Changes()
     ms = [Messages(c, element_us) for c in (0, 1)]
     start = info = saved = time.monotonic()
     first, before = None, [(0, 0, 0), (0, 0, 0), 0]
     minute, shown = 0, 0
     with open(path, "x", encoding="utf-8", newline="\n") as f:
-        f.write(f"M,0,rate={rate};prvek_us={element_us:g};zacatek={datetime.datetime.now().isoformat(timespec='seconds')}\n")
+        f.write(f"M,0,rate={rate};element_us={element_us:g};start={datetime.datetime.now().isoformat(timespec='seconds')}\n")
         for data in chunks:
             done = []
             for t, c, v in ed.feed(data):
@@ -295,13 +295,13 @@ def watch(chunks, rate, path, element_us, notes=None):
                 if shown <= MAX_SHOWN:
                     print(show(m, near), flush=True)
                 elif shown == MAX_SHOWN + 1:
-                    print("  výpis omezen do konce minuty, zprávy se pořád mění. Ukládá se dál všechno.", flush=True)
+                    print("  output limited until end of minute, messages keep changing. Everything is still saved.", flush=True)
             if notes is None:
                 continue
             now = time.monotonic()
             if data and first is None:
                 first = now
-                print("Data přicházejí.", flush=True)
+                print("Data arriving.", flush=True)
             while not notes.empty():
                 n = notes.get()
                 if n.lower() == "q":
@@ -310,24 +310,24 @@ def watch(chunks, rate, path, element_us, notes=None):
                 if n:
                     f.write(f"P,{ed.now_us},{n}\n")
                     f.flush()
-                    print(f"  poznámka v {ed.now_us / 1e6:.2f} s: {n}", flush=True)
+                    print(f"  note at {ed.now_us / 1e6:.2f} s: {n}", flush=True)
             if now - saved > 2:
                 saved = now
                 f.flush()
             if now - info > 30:
                 info = now
                 if first is None:
-                    print(f"  Už {now - start:.0f} s nepřišla žádná data z analyzátoru.", flush=True)
+                    print(f"  No data from analyser for {now - start:.0f} s.", flush=True)
                     continue
                 text, before = status(ed, ms, ch, before, ed.now_us)
                 print(text, flush=True)
                 if ed.now_us / 1e6 < (now - first) * 0.95 - 2:
-                    print("  POZOR: dat je méně, než má být, nebo je počítač nestíhá. Časy nemusí sedět.", flush=True)
+                    print("  WARNING: fewer samples than expected, or the computer cannot keep up. Timestamps may be off.", flush=True)
         f.write(f"K,{ed.now_us}\n")
     return ch
 
 
-# ---------- rozbor ----------
+# ---------- analysis ----------
 def load(path):
     edges, notes, end, element = [], [], 0, ELEMENT_MS * 1000
     with open(path, encoding="utf-8") as f:
@@ -344,10 +344,10 @@ def load(path):
                 elif kind == "K":
                     t = int(rest)
                 else:
-                    if "prvek_us=" in rest:
-                        element = float(rest.split("prvek_us=")[1].split(";")[0])
+                    if "element_us=" in rest:
+                        element = float(rest.split("element_us=")[1].split(";")[0])
                     continue
-            except ValueError:      # useknutý poslední řádek
+            except ValueError:      # truncated last line
                 continue
             end = max(end, t)
     return edges, notes, end, element
@@ -362,23 +362,23 @@ def messages_of(edges, end, element_us, idle=IDLE):
 
 
 def idle_of(edges, end, ch):
-    """(klidová úroveň, hlášení). Linka je většinu času v klidu, podle toho se pozná obrácený signál."""
+    """(idle level, notice). The link is idle most of the time, which reveals an inverted signal."""
     mine = [(t, v) for t, c, v in edges if c == ch]
     if not mine:
-        return IDLE[ch], "žádná data."
+        return IDLE[ch], "no data."
     if len(mine) == 1:
         v = mine[0][1]
-        return IDLE[ch], f"{NAMES[ch]} je celou dobu {v}. " + (
-            "To je klid: nikdo nevysílal, nebo signál nedosahuje prahu analyzátoru."
-            if v == IDLE[ch] else "To není klid: zkontroluj drát a zem.")
+        return IDLE[ch], f"{NAMES[ch]} stays at {v} the whole time. " + (
+            "That is idle: nobody transmitted, or the signal does not reach the analyser threshold."
+            if v == IDLE[ch] else "That is not idle: check wire and ground.")
     active = sum(b[0] - a[0] for a, b in zip(mine, mine[1:] + [(end, 0)]) if a[1] != IDLE[ch])
     if active > 0.6 * (end - mine[0][0]):
-        return 1 - IDLE[ch], f"klid je obrácený, než čekáme ({1 - IDLE[ch]}). Rozbor s tím počítá."
+        return 1 - IDLE[ch], f"idle is inverted from expected ({1 - IDLE[ch]}). Analysis accounts for this."
     return IDLE[ch], ""
 
 
 def timeline(rows, notes, limit=40):
-    """Každá změna bajtu s časem. Nezávisí na tom, jak pozdě přišla poznámka."""
+    """Every byte change with timestamp. Independent of how late a note arrived."""
     out, prev = [], None
     for t, cur in rows:
         if prev is not None and cur != prev:
@@ -386,43 +386,43 @@ def timeline(rows, notes, limit=40):
             when = ""
             if near:
                 d = (near[0] - t) / 1e6
-                when = f"   {abs(d):.1f} s {'před poznámkou' if d >= 0 else 'po poznámce'} „{near[1]}“"
+                when = f"   {abs(d):.1f} s {'before note' if d >= 0 else 'after note'} “{near[1]}”"
             out.append(f"  {t / 1e6:9.2f} s  {', '.join(byte_diff(prev, cur))}{when}")
         prev = cur
     if len(out) > limit:
-        out[limit:] = [f"  … a dalších {len(out) - limit} změn"]
-    return ["  Změny v čase:"] + out if out else ["  Za celý záznam se nezměnil žádný bajt."]
+        out[limit:] = [f"  … and {len(out) - limit} more changes"]
+    return ["  Changes over time:"] + out if out else ["  No byte changed during the entire recording."]
 
 
 def compare(ch, msgs, notes, end):
-    """Tabulka: řádek = úsek podle poznámky, sloupec = bajt. Hvězdička = bajt se měnil i uvnitř úseku."""
+    """Table: row = segment by note, column = byte. Asterisk = byte also changed inside the segment."""
     whole = [m for m in msgs if m.whole]
     lens = collections.Counter(len(m.sym) for m in whole)
-    out = [f"{len(whole)} zpráv, neúplných {len(msgs) - len(whole)}, délky v prvcích: "
-           + (", ".join(f"{k} ({n}×)" for k, n in lens.most_common(6)) or "žádné")]
+    out = [f"{len(whole)} messages, {len(msgs) - len(whole)} incomplete, lengths in elements: "
+           + (", ".join(f"{k} ({n}×)" for k, n in lens.most_common(6)) or "none")]
     if any(sum(d for _, d in m.runs) > MAX_US * 0.9 for m in msgs):
-        out.append("Linka se místy překlápí bez přestávky, zprávy tam nejde oddělit. Nejspíš plovoucí vstup nebo rušení.")
+        out.append("Link toggles nonstop in places, messages cannot be separated there. Likely floating input or interference.")
     if len(whole) > 1:
         d = sorted(b.t0 - a.t0 for a, b in zip(whole, whole[1:]))
-        out.append(f"Rozestup: medián {d[len(d) // 2] / 1e6:.3f} s, od {d[0] / 1e6:.3f} do {d[-1] / 1e6:.3f} s")
-    for a, what in ((1, "aktivní"), (0, "klidové")):
+        out.append(f"Spacing: median {d[len(d) // 2] / 1e6:.3f} s, from {d[0] / 1e6:.3f} to {d[-1] / 1e6:.3f} s")
+    for a, what in ((1, "active"), (0, "idle")):
         h = collections.Counter(round(d / 500) * 0.5 for m in msgs for x, d in m.runs if x == a)
-        out.append(f"Úseky {what} (ms: počet): " + ", ".join(f"{k:g}: {n}" for k, n in sorted(h.most_common(8))))
-    cuts = [(0, "začátek")] + notes
+        out.append(f"Runs {what} (ms: count): " + ", ".join(f"{k:g}: {n}" for k, n in sorted(h.most_common(8))))
+    cuts = [(0, "start")] + notes
     for size, _ in lens.most_common(3):
         group = [m for m in whole if len(m.sym) == size]
         par = collections.Counter(p for p in (fits(m.sym) for m in group) if p).most_common(1)
-        out.append(f"\nZprávy s {size} prvky:")
+        out.append(f"\nMessages with {size} elements:")
         if par and par[0][1] < 0.9 * len(group):
-            out.append(f"  POZOR: na bajty sedí jen {par[0][1]} z {len(group)} zpráv.")
+            out.append(f"  WARNING: only {par[0][1]} of {len(group)} messages fit bytes.")
         if not par:
-            out.append("  Na bajty nesedí, ukazuji nejčastější podobu prvků.")
+            out.append("  Does not fit bytes, showing most common element pattern.")
         prev, prev_mixed = None, False
         for i, (t, name) in enumerate(cuts):
             stop = cuts[i + 1][0] if i + 1 < len(cuts) else end + 1
             rows = [m.sym for m in group if t <= m.t0 < stop]
             if not rows:
-                out.append(f"  {name[:24]:24} bez zpráv")
+                out.append(f"  {name[:24]:24} no messages")
                 continue
             if par:
                 cols = [collections.Counter(c) for c in zip(*(decode(s, par[0][0])[1] for s in rows))]
@@ -432,9 +432,9 @@ def compare(ch, msgs, notes, end):
                 out.append(f"  {name[:24]:24} {len(rows):4}×  {text}")
                 if prev is not None:
                     diff = byte_diff(prev, cur)
-                    out.append(" " * 27 + ("změna " + ", ".join(diff) if diff else
-                                           "převažuje totéž, ale uvnitř úseku se měnilo, viz Změny v čase"
-                                           if mixed or prev_mixed else "beze změny"))
+                    out.append(" " * 27 + ("change " + ", ".join(diff) if diff else
+                                           "same dominant value, but changed within segment, see Changes over time"
+                                           if mixed or prev_mixed else "no change"))
                 prev, prev_mixed = cur, mixed
             else:
                 cur, n = collections.Counter(rows).most_common(1)[0]
@@ -451,24 +451,24 @@ def analyze(path, element_us=None):
     edges, notes, end, saved = load(path)
     found = [idle_of(edges, end, c) for c in (0, 1)]
     msgs = messages_of(edges, end, element_us or saved, [i for i, _ in found])
-    out = [f"Záznam {path}: {end / 1e6:.0f} s, hran {len(edges)}, poznámek {len(notes)}"]
+    out = [f"Recording {path}: {end / 1e6:.0f} s, {len(edges)} edges, {len(notes)} notes"]
     for ch, (_, text) in enumerate(found):
         out.append(f"\n=== {NAMES[ch]}" + (f": {text}" if text else ""))
         if sum(c == ch for _, c, _ in edges) > 1:
             out += compare(ch, [m for m in msgs if m.ch == ch], notes, end)
-    out.append("\nHvězdička = hodnota se uvnitř úseku měnila. Pořadí bitů a smysl bajtů jsou zatím domněnka.")
-    out.append("Jedna shoda s poznámkou není důkaz: opakuj změny víckrát, v náhodném pořadí a s různými pauzami.")
+    out.append("\nAsterisk = value changed within the segment. Bit order and byte meanings are tentative guesses.")
+    out.append("One match with a note is not proof: repeat changes several times, in random order and with varying pauses.")
     return "\n".join(out)
 
 
-# ---------- zkouška bez hardwaru ----------
-def encode(data, parity="opačná"):
+# ---------- self-test without hardware ----------
+def encode(data, parity="opposite"):
     table = {v: k for k, v in PATTERNS[parity].items()}
     return "".join(table[b >> k & 1] for b in data for k in range(8))
 
 
-def demo_samples(rate, exchanges, parity="opačná", clocks=(1.01, 0.99), pause_us=23_300, jitter_us=300, seed=1):
-    """Vymyšlená linka podle původní domněnky, neodpovídá PROTOCOL.md: zpráva na RX, po pauze odpověď na TX."""
+def demo_samples(rate, exchanges, parity="opposite", clocks=(1.01, 0.99), pause_us=23_300, jitter_us=300, seed=1):
+    """Synthetic link per the original guess, does not match PROTOCOL.md: message on RX, reply on TX after a pause."""
     rnd = random.Random(seed)
     for to_remote, to_boiler in exchanges:
         out = bytearray([1]) * int(1.6 * rate)
@@ -488,15 +488,15 @@ def demo_samples(rate, exchanges, parity="opačná", clocks=(1.01, 0.99), pause_
 def self_test():
     a, b = ((0x35, 0x00, 0xFF, 0x12), (0x2D, 0x32, 0x81)), ((0x35, 0x00, 0xFF, 0x12), (0x37, 0x32, 0x81))
     with tempfile.TemporaryDirectory() as d:
-        p = os.path.join(d, "zkouska.csv")
+        p = os.path.join(d, "test.csv")
         ch = watch(demo_samples(RATE, [a] * 5 + [b] * 5), RATE, p, ELEMENT_MS * 1000)
         with open(p, "a", encoding="utf-8") as f:
-            f.write("P,7990000,topeni 55\n")
+            f.write("P,7990000,heating 55\n")
         text = analyze(p)
     print("\n" + text)
-    want = ("35  00  FF  12", "2D  32  81", "37  32  81", "bajt 1: 2D→37 (desítkově 45→55)")
+    want = ("35  00  FF  12", "2D  32  81", "37  32  81", "byte 1: 2D→37 (decimal 45→55)")
     ok = ch.total == [10, 10] and all(w in text for w in want)
-    print("\nPROGRAM FUNGUJE" if ok else "\nCHYBA: zkouška nevyšla")
+    print("\nPROGRAM WORKS" if ok else "\nERROR: self-test failed")
     return ok
 
 
@@ -506,31 +506,31 @@ def main():
             s.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("test", help="zkouška bez hardwaru")
-    s = sub.add_parser("sleduj", help="živé čtení")
-    s.add_argument("--sigrok", help="cesta k sigrok-cli.exe")
-    s.add_argument("--driver", default="fx2lafw", help="ovladač sigroku, demo = zkouška bez analyzátoru")
-    s.add_argument("--rate", type=int, default=RATE, help="vzorků za sekundu")
-    s.add_argument("--out", help="jméno záznamu")
-    r = sub.add_parser("rozbor", help="rozbor záznamu")
-    r.add_argument("soubor")
+    sub.add_parser("test", help="self-test without hardware")
+    s = sub.add_parser("watch", help="live capture")
+    s.add_argument("--sigrok", help="path to sigrok-cli.exe")
+    s.add_argument("--driver", default="fx2lafw", help="sigrok driver, demo = test without an analyser")
+    s.add_argument("--rate", type=int, default=RATE, help="samples per second")
+    s.add_argument("--out", help="recording filename")
+    r = sub.add_parser("analyze", help="analyze a recording")
+    r.add_argument("file")
     for x in (s, r):
-        x.add_argument("--prvek", type=float, help=f"délka prvku v ms, jinak {ELEMENT_MS}")
+        x.add_argument("--element", type=float, help=f"element length in ms, default {ELEMENT_MS}")
     a = p.parse_args()
     if a.cmd == "test":
         sys.exit(0 if self_test() else 1)
-    element = a.prvek * 1000 if a.prvek else None
-    if a.cmd == "rozbor":
-        print(analyze(a.soubor, element))
+    element = a.element * 1000 if a.element else None
+    if a.cmd == "analyze":
+        print(analyze(a.file, element))
         return
-    out = a.out or f"zaznam_{datetime.datetime.now():%Y%m%d_%H%M%S}.csv"
+    out = a.out or f"recording_{datetime.datetime.now():%Y%m%d_%H%M%S}.csv"
     exe = find_sigrok(a.sigrok)
     if os.path.exists(out):
-        raise SystemExit(f"Soubor {out} už existuje, nepřepíšu ho. Zvol jiné jméno.")
-    if os.name == "nt":     # ať notebook na baterii během záznamu neusne
+        raise SystemExit(f"File {out} already exists, refusing to overwrite it. Choose another name.")
+    if os.name == "nt":     # prevent a laptop on battery from sleeping during capture
         import ctypes
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
-    print(f"Zapisuji do {out}. Piš poznámky a Enter, konec: q a Enter.", flush=True)
+    print(f"Writing to {out}. Type notes and press Enter, quit: q and Enter.", flush=True)
     notes = queue.Queue()
 
     def reader():
@@ -547,7 +547,7 @@ def main():
     finally:
         src.close()
     print("\n" + analyze(out, element), flush=True)
-    os._exit(0)     # vlákno čekající na konzoli by jinak mohlo zdržet nebo shodit konec
+    os._exit(0)     # thread waiting on console could otherwise delay or crash exit
 
 
 if __name__ == "__main__":
