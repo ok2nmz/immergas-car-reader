@@ -89,6 +89,25 @@ static volatile int disconnectReason = 0;  // last disconnect reason from SDK
 
 static bool linkOk() { return alive && millis() - lastCycleMs < 5000; }
 
+// ---- gas estimate ----
+static Gas gas;
+static float gasPrice = GAS_PRICE;  // per m3, 0 = no cost shown; can be changed on the page
+static uint32_t midnight(time_t now) {  // 0 = no internet time yet
+  if (now < 1700000000) return 0;
+  struct tm d = *localtime(&now);
+  d.tm_hour = d.tm_min = d.tm_sec = 0;
+  d.tm_isdst = -1;
+  return mktime(&d);
+}
+static void gasMessage(uint32_t when, float heatingWater, int st) {
+  if (!Gas::ENABLED) return;
+  time_t now = time(nullptr);
+  gas.message(when, heatingWater, room.valid() ? room.v / 5.0f : 21, st, midnight(now), now);
+#ifdef GAS_BACKUP
+  GAS_BACKUP = gas.today;
+#endif
+}
+
 static void acceptCycle(const Cycle &c) {
   // Age is measured from the last edge on the wire, not from processing: the queue may have waited.
   uint32_t when = millis() - (micros() - c.t) / 1000;
@@ -114,6 +133,7 @@ static void acceptCycle(const Cycle &c) {
   b5.set(c.b[4], when);
   b7.set(c.b[6], when);
   water.set(c.water(), when);
+  gasMessage(when, (c.water() - 50) / 10.0f, c.state());
   state.set(c.state(), when);
   if (c.state() != 0) isIdle = false;
   else if (!isIdle) { isIdle = true; idleSince = when; }
@@ -148,7 +168,7 @@ static void expireValues() {
 }
 
 // ---- web ----
-static char json[1200];
+static char json[1400];
 static size_t jsonLen = 0;
 static void emit(const char *f, ...) __attribute__((format(printf, 1, 2)));
 static void emit(const char *f, ...) {
@@ -225,6 +245,43 @@ static void webCrash() {
   web.send(200, "text/plain; charset=utf-8", String(chipSleepEnabled ? "chip sleep enabled\n" : "chip sleep disabled\n") + crashReport());
 }
 
+// Who may change board settings: only the upload password, and not a foreign page.
+static bool mayChange() {
+  if (!cfg.key[0]) { web.send(403, "text/plain", "set upload password first"); return false; }
+  if (!web.authenticate("car", cfg.key)) { web.requestAuthentication(); return false; }
+  if (!(web.header("X-CAR") == "1")) { web.send(403, "text/plain", "missing X-CAR: 1 header"); return false; }
+  if (!canStore()) { web.send(501, "text/plain", "ESP32-C3 only"); return false; }
+  return true;
+}
+// POST /api/price?m3=1.50, 0 = show no cost
+static void webPrice() {
+  if (!mayChange()) return;
+  char *end = nullptr;
+  String c = web.arg("m3");
+  double x = strtod(c.c_str(), &end);
+  if (!c.length() || *end || !(x >= 0 && x <= 1000)) { web.send(400, "text/plain; charset=utf-8", "Expected price per m³ from 0 to 1000, e.g. 1.50"); return; }
+  if (!savePrice(x)) { web.send(500, "text/plain; charset=utf-8", "Save failed."); return; }
+  gasPrice = x;
+  web.send(200, "text/plain; charset=utf-8", "Saved.");
+}
+
+static void emitGas() {
+  if (!Gas::ENABLED) {
+    emit("\"gas_m3h\":null,\"gas_cost_h\":null,\"gas_today_m3\":null,\"gas_today_cost\":null,\"gas_today_since\":null,\"gas_price\":null,\"gas_currency\":null,");
+    return;
+  }
+  const bool cost = gasPrice > 0;
+  linkOk() ? emit("\"gas_m3h\":%.2f,", gas.m3h) : emit("\"gas_m3h\":null,");
+  linkOk() && cost ? emit("\"gas_cost_h\":%.2f,", gas.m3h * gasPrice) : emit("\"gas_cost_h\":null,");
+  time_t now = time(nullptr);
+  gas.clock(millis(), midnight(now), now);
+  char since[6] = "";
+  if (gas.today.day) { time_t t = gas.today.since; strftime(since, sizeof since, "%H:%M", localtime(&t)); }
+  emit("\"gas_today_m3\":%.2f,\"gas_today_since\":\"%s\",", gas.today.m3, since);
+  cost ? emit("\"gas_today_cost\":%.2f,\"gas_price\":%.2f,\"gas_currency\":\"" GAS_CURRENCY "\",", gas.today.m3 * gasPrice, gasPrice)
+       : emit("\"gas_today_cost\":null,\"gas_price\":null,\"gas_currency\":null,");
+}
+
 static void webState() {
   jsonLen = 0;
   uint32_t sleepS = 0;
@@ -267,6 +324,7 @@ static void webState() {
        (unsigned)dec.cycles, (unsigned)dec.errors, (unsigned)dec.glitches, (unsigned)drops, (unsigned)(readInput()),
        (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)sleepS, (unsigned)sleptPct, fullPower ? "true" : "false");
   emit("\"wifi_drops\":%u,\"wifi_longest_s\":%u,\"wifi_reason\":%d,\"start\":%d,", (unsigned)wifiDrops, (unsigned)(wifiLongest / 1000), disconnectReason, resetReason());
+  emitGas();
   emitControl();
   emit("}");
   sendJson(200);
@@ -318,11 +376,12 @@ h1{margin:0 0 4px}h2{margin:32px 0 6px;font-size:1.25rem}p{margin:6px 0}a{color:
 .b{white-space:nowrap;padding-left:14px}.b i{display:inline-block;width:17px;margin-right:2px;text-align:center;font-style:normal;font-family:ui-monospace,monospace;background:#2a2a2a;color:#888}
 .b i.o{background:#2b6b80;color:#fff}.b i.n{outline:2px solid #fb7}.b i:nth-child(4){margin-right:9px}
 #ctl button{font:inherit;font-size:1.6rem;width:64px;height:56px;border:0;border-radius:10px;background:#2b6b80;color:#fff}#ctl button:disabled{opacity:.35}
-#ctl #cx{font-size:1rem;width:auto;height:auto;padding:8px 14px}#ct{display:inline-block;min-width:8.5rem;text-align:center;font-size:2rem}
+#gv{font-size:1.6rem;font-weight:700}details{margin:12px 0}input{font:inherit;padding:8px;width:11rem}form button{font:inherit;padding:8px 14px}#ctl #cx{font-size:1rem;width:auto;height:auto;padding:8px 14px}#ct{display:inline-block;min-width:8.5rem;text-align:center;font-size:2rem}
 @media(max-width:430px){.b i{width:13px;font-size:.85rem}}</style>
 <h1>CAR reader</h1><p id="st">Loading…</p>
 <div id="ctl" hidden><p class="s">Room temperature setpoint</p><button id="cm" aria-label="Decrease">−</button><b id="ct">–</b><button id="cp" aria-label="Increase">+</button>
 <p id="cs" class="s"></p><button id="cx" hidden>Cancel</button></div>
+<div id="gs" hidden><p class="s">Gas, estimate</p><div id="gv">–</div><p class="s" id="gd"></p></div>
 <p class="s">Heating water</p><div id="w">–</div><svg id="g1"></svg><p class="s">Bottom bar: orange = heating, blue = hot water heating</p>
 <table id="t"></table>
 <h2>Room temperature</h2><svg id="g2"></svg><p class="s">Green = room, yellow = setpoint</p>
@@ -330,6 +389,9 @@ h1{margin:0 0 4px}h2{margin:32px 0 6px;font-size:1.25rem}p{margin:6px 0}a{color:
 <h2>Last message</h2><p class="c" id="h">–</p><table id="m"></table>
 <p class="s">Bytes 1 to 3 are sent by the thermostat, 4 to 7 by the boiler. Outlined bits changed compared to the previous message of the same kind; the outline stays for 15 s.</p>
 <h2>For integration</h2>
+<details id="se" hidden><summary>Gas price</summary>
+<form id="fp"><p>Gas price per m³, 0 shows no cost <input name="m3" inputmode="decimal" required> <button>Save</button></p></form>
+<p id="sr" class="s"></p></details>
 <p>Do not parse HTML, the same data is available as JSON: <a href="/api/state">/api/state</a> (GET, no password, polling every 2 to 10 s is enough).
 The last half hour message by message as CSV: <a href="/api/history">/api/history</a>.</p>
 <p>The device only listens to the link between the CAR thermostat and the Immergas boiler; it transmits nothing onto it. The ESP32-C3 version can also press + and − on the thermostat.</p>
@@ -345,6 +407,7 @@ The last half hour message by message as CSV: <a href="/api/history">/api/histor
 <dt>dhw_setpoint_c</dt><dd>Hot water setting on the thermostat, 1 °C accuracy, null outside 33 to 62 °C. This is not the tank temperature; the link does not report that.</dd>
 <dt>request_raw, dhw_raw</dt><dd>Raw numbers from the thermostat, not °C.</dd>
 <dt>sleep_s</dt><dd>/api/state?sleep=55 allows the reader to turn Wi-Fi off for 55 s after replying (10 to 120 s) so it does not warm the thermostat. Shows how long it will actually turn it off. 0 = will not turn off, e.g. for 2 minutes after opening this page.</dd>
+<dt>gas_m3h, gas_cost_h, gas_today_m3, gas_today_cost, gas_today_since, gas_price, gas_currency</dt><dd>Estimate of the boiler's gas consumption from the heating water temperature, m³ per hour and today's total. All null until the coefficients from your own gas meter are in the firmware. Single hours can be well off. Today's total counts from gas_today_since and starts over after a power loss. Cost is null without a price.</dd>
 <dt>control, target_c, presses</dt><dd>Remote temperature control via + and − buttons (ESP32-C3 only): idle, running, done or error; reason is in control_reason (while running: verifying = presses sent, waiting for confirmation). POST /api/setpoint?c=20.4 (12 to 23 °C), cancel with ?stop=1, username car, upload password and header X-CAR: 1. The thermostat holds the value until the next schedule change.</dd>
 <dt>full_power</dt><dd>true = Wi-Fi transmits at full power because lower power failed to connect (ESP32-C3 only).</dd>
 <dt>wifi_drops, wifi_longest_s, wifi_reason, start</dt><dd>Since boot: how many times Wi-Fi dropped on its own, longest reconnect time, last disconnect reason code, and chip reset reason (ESP32: 1 = power-on, 3 = software, 9 = brownout).</dd>
@@ -394,8 +457,12 @@ d.c=[d.cycles,d.errors,d.drops].join(' / ');$('w').textContent=d.heating_water_c
 const t=$('t');t.textContent='';for(const[n,k,u]of P){const r=t.insertRow();r.insertCell().textContent=n;
 let v=d[k];if(v=='likely tank')v='hot water heating';if(v===true)v='yes';if(v===false)v='no';r.insertCell().textContent=v==null||v===''?'–':v+u}
 if(d.link_ok&&d.message&&d.cycles!=cyc){cyc=d.cycles;add(d.uptime_s-d.age_ms/1000,bytes(d.message))}draw();
-if(!d.link_ok){$('h').textContent='–';$('m').textContent=''}age();controls()}
-catch(e){D=null;$('st').className='x';$('st').textContent='Reader not responding';$('w').textContent='–';$('t').textContent='';$('h').textContent='–';$('m').textContent='';controls()}setTimeout(f,1000)}
+if(!d.link_ok){$('h').textContent='–';$('m').textContent=''}age();controls();gasShow(d)}
+catch(e){D=null;$('st').className='x';$('st').textContent='Reader not responding';$('w').textContent='–';$('t').textContent='';$('h').textContent='–';$('m').textContent='';controls();gasShow(null)}setTimeout(f,1000)}
+function gasShow(d){const m=x=>x.toFixed(2)+(d.gas_currency?' '+d.gas_currency:'');if(d)$('gs').hidden=d.gas_today_m3==null;$('gv').textContent=d&&d.gas_m3h!=null?d.gas_m3h.toFixed(2)+' m³/h'+(d.gas_cost_h!=null?', '+m(d.gas_cost_h)+'/h':''):'–';
+$('gd').textContent=d&&d.gas_today_m3!=null?'Today '+d.gas_today_m3.toFixed(2)+' m³'+(d.gas_today_cost!=null?', '+m(d.gas_today_cost):'')+(d.gas_today_since?' since '+d.gas_today_since:'')+(d.gas_price!=null?' (price '+m(d.gas_price)+'/m³)':''):'';if(d)$('se').hidden=d.control==null||d.gas_today_m3==null}
+for(const[f,u]of[['fp','/api/price']])$(f).onsubmit=async e=>{e.preventDefault();const b=new URLSearchParams(new FormData(e.target));if(b.has('m3'))b.set('m3',b.get('m3').replace(',','.'));
+try{const r=await fetch(u,{method:'POST',headers:{'X-CAR':'1'},body:b,signal:AbortSignal.timeout(60000)});$('sr').textContent=r.status==401?'Not possible without the upload password.':await r.text();if(r.ok)e.target.reset()}catch(x){$('sr').textContent='Reader did not respond, please try again.'}};
 setInterval(age,100);
 fetch('/api/history').then(r=>r.text()).then(x=>{const l=x.trim().split('\n').slice(1).map(r=>r.split(','));const n=[W,R,S];W=[];R=[];S=[];O=[];
 for(const r of l)if(r.length==11)add(+r[1],r.slice(2,9).map(y=>parseInt(y,16)));draw()}).catch(()=>{}).finally(f)</script></html>)html";
@@ -473,6 +540,10 @@ void setup() {
   EEPROM.begin(sizeof cfg);
   EEPROM.get(0, cfg);
   WiFi.persistent(false);
+  gasPrice = loadPrice(gasPrice);
+#ifdef GAS_BACKUP
+  gas.restore(GAS_BACKUP);
+#endif
   setupMode = cfg.magic != MAGIC || cfg.checksum != computeChecksum() || !cfg.ssid[0];
   if (setupMode) {
     WiFi.mode(WIFI_AP);
@@ -498,6 +569,7 @@ void setup() {
   web.on("/api/history", HTTP_GET, webHistory);
   web.on("/api/setpoint", HTTP_POST, webSetpoint);
   web.on("/api/crash", HTTP_GET, webCrash);
+  web.on("/api/price", HTTP_POST, webPrice);
   wantHeaders(web);
   web.begin();
 }

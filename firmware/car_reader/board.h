@@ -1,6 +1,7 @@
 // Board-specific differences. The rest of the firmware is shared so both behave identically.
 #pragma once
 #include <Arduino.h>
+#include "car_gas.h"
 
 #if defined(ESP8266)
 #include <ESP8266HTTPUpdateServer.h>
@@ -19,6 +20,10 @@ static inline void savePower() {}
 static bool chipSleepEnabled = false;
 static inline String crashReport() { return "ESP32 only"; }
 static inline void traceInit() {}
+// Only ESP32 can store things permanently outside the Wi-Fi settings.
+static inline bool canStore() { return false; }
+static inline float loadPrice(float fallback) { return fallback; }
+static inline bool savePrice(float) { return false; }
 static inline void trace(uint32_t, uint32_t = 0) {}
 static inline void scanAllChannels(bool) {}
 static inline int resetReason() { return ESP.getResetInfoPtr()->reason; }
@@ -58,6 +63,7 @@ static inline void onDisconnect(void (*f)(int)) {
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
 #include <ESPmDNS.h>
 #include <HTTPUpdateServer.h>
+#include <Preferences.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <driver/gpio.h>
@@ -97,6 +103,26 @@ static inline bool canSleep() { return chipSleepEnabled && !HWCDC::isPlugged(); 
 #else
 static inline bool canSleep() { return chipSleepEnabled; }
 #endif
+// Permanent storage separate from the Wi-Fi settings. The Settings struct must not change, a board inside the wall would lose its network.
+static const char STORE_NAME[] = "car-reader";
+static inline bool canStore() { return true; }
+static inline float loadPrice(float fallback) {
+  Preferences p;
+  if (!p.begin(STORE_NAME, true)) return fallback;
+  float x = p.getFloat("price", fallback);
+  p.end();
+  return x;
+}
+static inline bool savePrice(float x) {
+  Preferences p;
+  if (!p.begin(STORE_NAME, false)) return false;
+  bool ok = p.putFloat("price", x) == sizeof x;
+  p.end();
+  return ok;
+}
+// Today's gas survives a restart, not a power loss.
+RTC_NOINIT_ATTR static Gas::Day gasBackup;
+#define GAS_BACKUP gasBackup
 // Where the firmware was last. Survives restart; invalid after power loss.
 RTC_NOINIT_ATTR static uint32_t traceCurrent[4];  // magic, step, time in ms, data
 static uint32_t tracePrev[4];

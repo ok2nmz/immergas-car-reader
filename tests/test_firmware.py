@@ -29,7 +29,7 @@ def replay(tmp_path_factory):
     return compile_bin(tmp_path_factory.mktemp("replay"), "replay.cpp")
 
 
-@pytest.mark.parametrize("case", ["normal", "overflow", "delay", "idle", "history", "wifi", "corrupt", "mode", "unknown_mode", "hot_water", "history_49days", "mode_switch", "temperatures", "radio", "radio2", "phase", "history_since"])
+@pytest.mark.parametrize("case", ["normal", "overflow", "delay", "idle", "history", "wifi", "corrupt", "mode", "unknown_mode", "hot_water", "history_49days", "mode_switch", "temperatures", "radio", "radio2", "phase", "history_since", "gas_off"])
 def test_firmware(sim, case):
     r = subprocess.run([sim, case], capture_output=True, text=True, timeout=200)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -43,6 +43,24 @@ def test_button_control(tmp_path):
 def test_hold_temperature(tmp_path):
     r = subprocess.run([compile_bin(tmp_path, "hold.cpp", "-O2", "-fno-sanitize=all")], capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stdout[:2000]
+
+
+def test_gas_estimate(tmp_path):
+    r = subprocess.run([compile_bin(tmp_path, "gas.cpp")], capture_output=True, text=True, timeout=100)
+    assert r.returncode == 0, r.stdout
+
+
+def test_gas_in_firmware(tmp_path):
+    """Made-up coefficients, not from a real house."""
+    flags = ("-DGAS_PER_DEGREE=0.02f", "-DGAS_PER_WARMING=0.015f", "-DGAS_TANK=2.0f", "-DGAS_MAX=3.0f", '-DGAS_CURRENCY="EUR"')
+    r = subprocess.run([compile_bin(tmp_path, "sim.cpp", *flags), "gas"], capture_output=True, text=True, timeout=200)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_gas_estimate_ships_switched_off():
+    code = (HERE.parents[1] / "firmware/car_reader/gas_config.h").read_text(encoding="utf-8")
+    assert dict(re.findall(r"#define (GAS_\w+) (\S+)", code)) == {"GAS_PER_DEGREE": "0.0f", "GAS_PER_WARMING": "0.0f", "GAS_TANK": "0.0f", "GAS_MAX": "0.0f",
+                                                                   "GAS_PRICE": "0.0f", "GAS_CURRENCY": '""'}
 
 
 @pytest.mark.parametrize("case", ["sleep", "power", "weak", "dhcp", "setpoint", "normal", "idle", "history", "radio", "radio2", "wifi"])
@@ -69,6 +87,7 @@ def test_page_documents_json():
     assert 'href="/api/state"' in page and 'href="/api/history"' in page
     doc = " ".join(re.findall(r"<dt>(.*?)</dt>", page)) + page.split("<dl>")[1].split("</dl>")[0]
     fields = set(re.findall(r'(?:fifths|number)\("(\w+)"', code)) | {"link_ok", "age_ms", "message", "idle_s", "boiler_state", "car_heat_request"}
+    fields |= set(re.findall(r'\\"(gas_\w+)\\":', code))
     assert [p for p in fields if p not in doc] == []
 
 

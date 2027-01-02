@@ -48,6 +48,10 @@ def run_page(tmp_path, steps, auth=True, **overrides):
 
         def do_POST(self):
             q = parse_qs(urlparse(self.path).query)
+            if self.path == "/api/price":
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+                posts.append((self.path, {k: v[0] for k, v in parse_qs(body, keep_blank_values=True).items()}, self.headers.get("X-CAR")))
+                return self.reply(200 if auth else 401, "Saved.", "text/plain")
             posts.append((urlparse(self.path).path, {k: v[0] for k, v in q.items()}, self.headers.get("X-CAR")))
             if not auth:
                 return self.reply(401, "")
@@ -112,6 +116,34 @@ def test_stale_click_not_sent(tmp_path, outage):
 def test_notice_disappears(tmp_path):
     r, _ = run_page(tmp_path, "click('cp');record();await wait(10000);record()", setpoint_c=23.0)
     assert "12 to 23" in r[0][4] and "schedule change" in r[1][4]
+
+
+GAS = dict(gas_m3h=0.5, gas_cost_h=0.75, gas_today_m3=2.5, gas_today_cost=3.75, gas_today_since="00:00", gas_price=1.5, gas_currency="EUR")
+SHOW = "L.push([$('gv').textContent,$('gd').textContent,$('sr').textContent,$('gs').hidden,$('se').hidden])"
+
+
+def test_gas(tmp_path):
+    r, _ = run_page(tmp_path, SHOW, **GAS)
+    assert r[0] == ["0.50 m³/h, 0.75 EUR/h", "Today 2.50 m³, 3.75 EUR since 00:00 (price 1.50 EUR/m³)", "", False, False]
+    r, _ = run_page(tmp_path, SHOW, **{**GAS, "gas_m3h": None, "gas_cost_h": None})
+    assert r[0][0] == "–" and r[0][1].startswith("Today 2.50")
+
+
+def test_gas_without_price_shows_no_currency(tmp_path):
+    r, _ = run_page(tmp_path, SHOW, **{**GAS, "gas_cost_h": None, "gas_today_cost": None, "gas_price": None, "gas_currency": None})
+    assert r[0][:2] == ["0.50 m³/h", "Today 2.50 m³ since 00:00"]
+
+
+def test_gas_switched_off_is_hidden(tmp_path):
+    r, _ = run_page(tmp_path, SHOW, **dict.fromkeys(GAS))
+    assert r[0][1] == "" and r[0][3:] == [True, True]
+
+
+@pytest.mark.parametrize("auth", [True, False])
+def test_gas_price(tmp_path, auth):
+    r, p = run_page(tmp_path, "$('fp').m3.value='1,75';$('fp').requestSubmit();await wait(500);" + SHOW, auth=auth, **GAS)
+    assert p == [("/api/price", {"m3": "1.75"}, "1")]
+    assert r[0][2] == ("Saved." if auth else "Not possible without the upload password.")
 
 
 def test_board_without_buttons_hides_controls(tmp_path):

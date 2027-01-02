@@ -123,5 +123,11 @@ int main(int,char**v){ std::string m=v[1];
   if(m=="history_since"){bus(1000000,30);setup();runLoop(48000000);auto h=web.get("/api/history");CHECK(std::count(h.begin(),h.end(),'\n')==31);
     auto line=[&](int k){size_t i=0;while(k--)i=h.find('\n',i)+1;return h.substr(i,h.find('\n',i)-i);};auto r=line(20);auto q=r.substr(r.find(',')+1);web.a["since"]=q.substr(0,q.find(','));
     auto g=web.get("/api/history");CHECK(std::count(g.begin(),g.end(),'\n')==11);CHECK(!has(g,r.c_str())&&has(g,line(21).c_str()));web.a["since"]="99999";g=web.get("/api/history");CHECK(std::count(g.begin(),g.end(),'\n')==1);}
+  if(m=="gas"){bus(1000000,2300);setup();gasPrice=10;runLoop(500000);CHECK(has(stateJ(),"\"gas_m3h\":null"));runLoop(3500000000ull);auto j=stateJ(); // water 55.0, room 20.0, made-up coefficient 0.02: 0.70 m3/h
+    CHECK(has(j,"\"gas_m3h\":0.70,\"gas_cost_h\":7.00,"));CHECK(has(j,"\"gas_today_m3\":0.68,")&&has(j,"\"gas_today_cost\":6.80,\"gas_price\":10.00,\"gas_currency\":\"EUR\","));
+    gasPrice=0;j=stateJ();CHECK(has(j,"\"gas_m3h\":0.70,\"gas_cost_h\":null,")&&has(j,"\"gas_today_cost\":null,\"gas_price\":null,\"gas_currency\":null,"));gasPrice=10;runLoop(300000000);CHECK(has(stateJ(),"\"gas_m3h\":null,\"gas_cost_h\":null,\"gas_today_m3\":0.70,"));
+    web.authed=false;strcpy(cfg.key,"pass12345");web.a["m3"]="20";web.get("/api/price");CHECK(web.code==401);web.authed=true;web.get("/api/price");CHECK(web.code==403);web.xcar="1";web.get("/api/price");CHECK(web.code==501&&gasPrice==10);}
+  if(m=="gas_off"){bus(1000000,60);setup();gasPrice=10;runLoop(90000000);auto j=stateJ(); // as shipped, without coefficients
+    CHECK(!Gas::ENABLED&&has(j,"\"gas_m3h\":null,\"gas_cost_h\":null,\"gas_today_m3\":null,\"gas_today_cost\":null,\"gas_today_since\":null,\"gas_price\":null,\"gas_currency\":null,")&&gas.today.m3==0);}
   if(m=="corrupt"){setup();CHECK(WiFi.ap);CHECK(setupMode);}
   printf("%s: %s\n",m.c_str(),fails?"FAIL":"ok");return fails;}
