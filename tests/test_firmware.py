@@ -57,6 +57,40 @@ def test_gas_in_firmware(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+@pytest.mark.parametrize("on,off", [(8, 15), (15, 20), (30, 30), (120, 30)])
+def test_gas_calibration_from_readme(tmp_path, on, off):
+    """Made-up gas use -> coefficients by the steps in README -> the firmware must arrive at the same daily total."""
+    rng, water, room, log, left, heating = random.Random(1), 35.0, 21.0, [], 0, False
+    for minute in range(72 * 60):
+        if left <= 0:
+            heating = not heating
+            left, goal = (on if heating else off) * rng.uniform(0.7, 1.3), rng.uniform(45, 55)
+        water += (goal - water) * 2.5 / on if heating else (28 - water) * 1.2 / off
+        log.append((water, heating))
+        left -= 1
+    # What the meter would show for a boiler that follows the README formula exactly.
+    hours = [[0.0, 0.0, 0.0] for _ in range(72)]
+    for i, (w, h) in enumerate(log):
+        if h and i >= 10:
+            a, b = (w - room) / 60, (w - log[i - 10][0]) / 10
+            row = hours[i // 60]
+            row[0] += a
+            row[1] += b
+            row[2] += max(0, 0.02 * a + 0.015 * b)
+    aa, ab, bb, ag, bg = (sum(r[i] * r[j] for r in hours) for i, j in ((0, 0), (0, 1), (1, 1), (0, 2), (1, 2)))
+    det = aa * bb - ab * ab
+    k1, k2 = (ag * bb - bg * ab) / det, (bg * aa - ag * ab) / det
+    src = tmp_path / "calibrated.cpp"
+    src.write_text('#include <cstdio>\n#include "car_gas.h"\nint main() { Gas g; double t; float w, r; int s; '
+                   'while (scanf("%lf %f %f %d", &t, &w, &r, &s) == 4) g.message((uint32_t)t, w, r, s, 0, 0); printf("%f", g.today.m3); }')
+    exe = tmp_path / "calibrated"
+    subprocess.run(["g++", "-std=c++17", "-O2", f"-DGAS_PER_DEGREE={k1:.6f}f", f"-DGAS_PER_WARMING={k2:.6f}f", "-DGAS_TANK=2.0f", "-DGAS_MAX=50.0f",
+                    "-I", str(HERE.parents[1] / "firmware/car_reader"), str(src), "-o", str(exe)], check=True)
+    lines = "\n".join(f"{1000 + i * 60000 + s * 1500} {w:.4f} {room} {2 if h else 0}" for i, (w, h) in enumerate(log) for s in range(40))
+    got = float(subprocess.run([str(exe)], input=lines, capture_output=True, text=True, check=True).stdout)
+    assert got == pytest.approx(sum(r[2] for r in hours), rel=0.05)
+
+
 def test_gas_estimate_ships_switched_off():
     code = (HERE.parents[1] / "firmware/car_reader/gas_config.h").read_text(encoding="utf-8")
     assert dict(re.findall(r"#define (GAS_\w+) (\S+)", code)) == {"GAS_PER_DEGREE": "0.0f", "GAS_PER_WARMING": "0.0f", "GAS_TANK": "0.0f", "GAS_MAX": "0.0f",

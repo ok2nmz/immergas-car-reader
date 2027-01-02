@@ -260,9 +260,9 @@ Rules:
 - **A boost lasts at most 4 hours in total**, extensions included, **and then needs a 2 hour pause**. It is meant for times when the room sensor is misled, for
   example by air conditioning, and the boiler should run anyway.
 - **Return to the program.** When a hold expires or is released, the reader clicks back the temperature the program wants, even if the program
-  switched meanwhile. After a boost it keeps trying until the link confirms at most 23 °C, also after a restart.
+  switched meanwhile, but never more than 23 °C. After a boost it keeps trying until the link confirms at most 23 °C, also after a restart.
 - A hold survives a restart. After a power loss one with a time limit ends and returns to the program, one without a limit continues.
-- If the thermostat does not respond, the reader gives up after three attempts and refuses commands for 30 minutes. If the value moves the wrong way twice in
+- If the thermostat does not respond, the reader gives up after three attempts, for a hold and for one-time settings alike, and refuses commands for 30 minutes. If the value moves the wrong way twice in
   a row (swapped wires), it does not press for a day.
 
 For unattended use, prefer a time limit and extend it regularly. If your home automation dies, the thermostat then returns to its own program.
@@ -351,7 +351,9 @@ in one file, [gas_config.h](firmware/car_reader/gas_config.h):
 2. At the same time save `/api/state` once a minute: `time`, `boiler_state`, `heating_water_c` and `room_c`.
 3. For every hour between two meter readings add up
    - `A`: for each minute with `heating`, (water − room) / 60, in °C·h
-   - `B`: for each minute with `heating`, water now − water a minute ago, in °C
+   - `B`: for each minute with `heating`, (water now − water 10 minutes ago) / 10, in °C. The 10 minutes also count when the boiler was
+     idle during them, because the firmware computes `warming` the same way. Do not use the change over a single minute: with a boiler
+     that switches on and off often, the estimate would come out far too low
    - `T`: minutes with `likely tank` / 60, in hours
    - `G`: gas burned according to the meter, in m³
 4. Find the coefficients for which `G ≈ GAS_PER_DEGREE·A + GAS_PER_WARMING·B + GAS_TANK·T` fits all hours best (least squares):
