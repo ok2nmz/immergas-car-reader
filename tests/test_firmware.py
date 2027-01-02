@@ -40,6 +40,11 @@ def test_button_control(tmp_path):
     assert r.returncode == 0, r.stdout[:2000]
 
 
+def test_hold_temperature(tmp_path):
+    r = subprocess.run([compile_bin(tmp_path, "hold.cpp", "-O2", "-fno-sanitize=all")], capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stdout[:2000]
+
+
 @pytest.mark.parametrize("case", ["sleep", "power", "weak", "dhcp", "setpoint", "normal", "idle", "history", "radio", "radio2", "wifi"])
 def test_chip_sleep(tmp_path_factory, case):
     """Same with light sleep as on ESP32-C3."""

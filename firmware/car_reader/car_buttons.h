@@ -12,6 +12,7 @@ class ButtonController {
   enum State : uint8_t { IDLE, RUNNING, DONE, ERROR };
   // Temperatures are in fifths of °C, same as on the link.
   static constexpr int TARGET_MIN = 12 * 5, TARGET_MAX = 23 * 5;  // house must neither freeze nor overheat
+  static constexpr int BOOST_MAX = 25 * 5;      // higher only for a limited time, guarded by Hold
   static constexpr uint32_t PRESS_MS = 200;     // 100 and 150 ms were often missed by the thermostat
   static constexpr uint32_t GAP_MS = 500;       // measured: 50 of 50 presses; with 300 ms gap only 6 of 10. Capacitor mostly discharges in between.
   static constexpr uint32_t SETTLE_MS = 6500;   // an older reading from the link may not reflect the press yet
@@ -22,10 +23,11 @@ class ButtonController {
 
   State state = IDLE;
   const char *reason = "";
+  bool wrongWay = false;  // ended because the temperature moves the other way
   int target = 0, presses = 0;
 
-  bool start(int c, uint32_t now) {
-    if (c < TARGET_MIN || c > TARGET_MAX) return false;
+  bool start(int c, uint32_t now, int highest = TARGET_MAX) {
+    if (c < TARGET_MIN || c > highest) return false;
     if (state == RUNNING && c == target) return true;  // repeated command must not restart, or it would never begin
     target = c;
     presses = batch_ = left_ = stalls_ = 0;
@@ -37,6 +39,7 @@ class ButtonController {
     since_ = pressed_ && now - lastPress_ < 30000 ? lastPress_ : now - 30000;
     mode_ = -1;
     reason = "";
+    wrongWay = false;
     state = RUNNING;
     return true;
   }
@@ -71,6 +74,7 @@ class ButtonController {
     if ((int32_t)(readingTime - since_) < (int32_t)SETTLE_MS) return 0;  // wait for fresh reading
     if (batch_) {
       int delta = (current - before_) * dir_;
+      if (delta < 0) wrongWay = true;
       if (delta < 0) return finish(ERROR, "value moving wrong way, swapped buttons?");
       if (!delta) {
         if (++stalls_ >= STALLS_MAX) return finish(ERROR, "thermostat not responding to presses");
