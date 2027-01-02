@@ -2,6 +2,7 @@
 #pragma once
 #include <Arduino.h>
 #include "car_gas.h"
+#include "car_hold.h"
 
 #if defined(ESP8266)
 #include <ESP8266HTTPUpdateServer.h>
@@ -26,6 +27,8 @@ static inline float loadPrice(float fallback) { return fallback; }
 static inline bool savePrice(float) { return false; }
 static inline void loadHomePassword(char *to, size_t) { to[0] = 0; }
 static inline bool saveHomePassword(const char *) { return false; }
+static inline bool loadHold(Hold::Record &) { return false; }
+static inline void saveHold(const Hold::Record *) {}
 static inline void trace(uint32_t, uint32_t = 0) {}
 static inline void scanAllChannels(bool) {}
 static inline int resetReason() { return ESP.getResetInfoPtr()->reason; }
@@ -136,6 +139,23 @@ static inline bool saveHomePassword(const char *h) {
   p.end();
   return ok;
 }
+// A hold survives a power loss too: otherwise a raised temperature would stay on the thermostat until its next program switch.
+static inline bool loadHold(Hold::Record &z) {
+  Preferences p;
+  if (!p.begin(STORE_NAME, true)) return false;
+  bool ok = p.isKey("hold") && p.getBytes("hold", &z, sizeof z) == sizeof z;
+  p.end();
+  return ok;
+}
+static inline void saveHold(const Hold::Record *z) {  // nullptr = nothing held
+  Preferences p;
+  if (!p.begin(STORE_NAME, false)) return;
+  if (z) p.putBytes("hold", z, sizeof *z);
+  else if (p.isKey("hold")) p.remove("hold");
+  p.end();
+}
+RTC_NOINIT_ATTR static Hold::Record holdBackup;
+#define HOLD_BACKUP holdBackup
 // Today's gas survives a restart, not a power loss.
 RTC_NOINIT_ATTR static Gas::Day gasBackup;
 #define GAS_BACKUP gasBackup

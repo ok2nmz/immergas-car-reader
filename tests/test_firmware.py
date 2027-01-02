@@ -63,7 +63,7 @@ def test_gas_estimate_ships_switched_off():
                                                                    "GAS_PRICE": "0.0f", "GAS_CURRENCY": '""'}
 
 
-@pytest.mark.parametrize("case", ["sleep", "power", "weak", "dhcp", "setpoint", "normal", "idle", "history", "radio", "radio2", "wifi"])
+@pytest.mark.parametrize("case", ["sleep", "power", "weak", "dhcp", "setpoint", "hold", "normal", "idle", "history", "radio", "radio2", "wifi"])
 def test_chip_sleep(tmp_path_factory, case):
     """Same with light sleep as on ESP32-C3."""
     p = tmp_path_factory.getbasetemp() / "sleep"
@@ -87,7 +87,7 @@ def test_page_documents_json():
     assert 'href="/api/state"' in page and 'href="/api/history"' in page
     doc = " ".join(re.findall(r"<dt>(.*?)</dt>", page)) + page.split("<dl>")[1].split("</dl>")[0]
     fields = set(re.findall(r'(?:fifths|number)\("(\w+)"', code)) | {"link_ok", "age_ms", "message", "idle_s", "boiler_state", "car_heat_request"}
-    fields |= set(re.findall(r'\\"(gas_\w+)\\":', code))
+    fields |= set(re.findall(r'\\"((?:gas|hold|program)\w*)\\":', code))
     assert [p for p in fields if p not in doc] == []
 
 
@@ -110,7 +110,7 @@ def test_ota_receives_its_headers():
 
 def test_input_never_output():
     folder = HERE.parents[1] / "firmware/car_reader"
-    code = "".join((folder / x).read_text(encoding="utf-8") for x in ("car_reader.ino", "board.h", "car_decoder.h"))
+    code = "".join((folder / x).read_text(encoding="utf-8") for x in ("car_reader.ino", "board.h", "car_decoder.h", "car_buttons.h", "car_hold.h", "car_gas.h"))
     code = re.sub(r"//.*", "", code)
     # The only outputs are the transistors across the + and − buttons, in one place. The link input must never be an output.
     i = code.index("static inline void initButtons() {\n")

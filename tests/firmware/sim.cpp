@@ -102,6 +102,18 @@ int main(int,char**v){ std::string m=v[1];
     web.a["new"]="other1234";web.get("/api/home-password");CHECK(web.code==401);web.a.clear();web.a["m3"]="2";web.get("/api/price");CHECK(web.code==401);web.a.clear();web.get("/api/crash");CHECK(web.code==401);web.user="car";web.pass="";runLoop(20000000);
     memset(cfg.key,0,33);CHECK(post("c","20")==403&&has(stateJ(),"\"control\":null"));R.resize(ri);strcpy(cfg.key,"pass12345");runLoop(30000000);CHECK(post("c","20")==202);runLoop(1000000);CHECK(has(stateJ(),"not reporting")&&BTN_PRESSES==t+1);
     CHECK(dec.errors<=1&&jsonLen<sizeof json);} // link cut mid-message = one error
+  if(m=="hold"){ // logic against a thermostat model is in hold.cpp, here the address and the output
+    WiFi.LIVE=true;strcpy(cfg.key,"pass12345");cfg.checksum=computeChecksum();memcpy(EE,&cfg,sizeof cfg);bus(1000000,2500);setup();web.authed=true;web.xcar="1";runLoop(130000000);
+    auto post=[&](std::map<std::string,std::string> q){for(auto&k:q)web.a[k.first]=k.second.c_str();web.get("/api/setpoint");web.a.clear();return web.code;};
+    CHECK(has(stateJ(),"\"hold\":false,\"hold_c\":null,\"hold_by\":null,\"hold_s\":null,\"program_c\":22.0,\"hold_end\":null"));
+    CHECK(post({{"hold","0"}})==202&&post({{"hold","60"}})==409&&!BTN_PRESSES);for(auto x:{"abc","-1","1441","","1h"})CHECK(post({{"c","20"},{"hold",x}})==400);CHECK(post({{"c","25.2"},{"hold","60"}})==400&&post({{"c","11"},{"hold","60"}})==400&&post({{"c","20"},{"hold","0"}})==400);
+    CHECK(post({{"c","24"}})==400&&post({{"c","24"},{"hold","241"}})==409&&post({{"c","24"},{"hold","forever"}})==409&&post({{"c","20"},{"hold","60"},{"only-if","19"}})==409&&!hold.active()&&control.state==ButtonController::IDLE);
+    CHECK(post({{"c","20.4"},{"hold","60"}})==202);auto j=stateJ();CHECK(has(j,"\"control\":\"running\"")&&has(j,"\"target_c\":20.4,\"hold\":true,\"hold_c\":20.4,\"hold_by\":\"page\",\"hold_s\":3600,\"program_c\":22.0,"));
+    CHECK(post({{"c","20"},{"hold","60"},{"only-if","19"}})==409&&hold.target==102);CHECK(post({{"c","20"},{"hold","90"},{"only-if","20.4"}})==202&&hold.target==100);CHECK(post({{"hold","120"}})==202&&has(stateJ(),"\"hold_s\":7200"));
+    CHECK(post({{"c","22"}})==202&&hold.target==110&&has(stateJ(),"\"hold_s\":7"));runLoop(30000000);int t=BTN_PRESSES;runLoop(100000000);CHECK(BTN_PRESSES==t&&hold.target==110);
+    CHECK(post({{"hold","0"}})==202);runLoop(20000000);j=stateJ();CHECK(has(j,"\"hold\":false")&&has(j,"\"hold_end\":\"command\"")&&BTN_PRESSES==t);CHECK(post({{"c","20"},{"hold","forever"}})==202&&has(stateJ(),"\"hold_s\":null"));
+    web.user="home";strcpy(homePassword,"home12345");web.pass="home12345";CHECK(post({{"c","20"},{"hold","forever"}})==400);CHECK(post({{"c","20"}})==202&&has(stateJ(),"\"hold_by\":\"home\",\"hold_s\":86400")); // home automation cannot hold without a limit
+    CHECK(post({{"stop","1"}})==202&&!hold.active()&&has(stateJ(),"\"hold_end\":\"cancelled\""));t=BTN_PRESSES;runLoop(60000000);CHECK(BTN_PRESSES==t);printf("json %u\n",(unsigned)jsonLen);CHECK(jsonLen<1200);}
   if(m=="sleep"){ // ESP32-C3: with radio off the whole chip sleeps and must not miss a single message
     WiFi.LIVE=true;bus(1000000,4000);setup();runLoop(125000000);auto sleepReq=[&](const char*s){web.a["sleep"]=s;auto j=stateJ();web.a.clear();return j;};CHECK(!SLEEPS);
     for(uint32_t p:{200,600,1500}){WAKE_US=p;uint32_t n=dec.cycles,e=dec.errors;uint64_t t=VT;int v=WiFi.offs;for(int i=0;i<10;i++){sleepReq("55");runLoop(60000000);}

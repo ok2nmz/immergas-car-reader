@@ -55,12 +55,16 @@ def run_page(tmp_path, steps, auth=True, **overrides):
             posts.append((urlparse(self.path).path, {k: v[0] for k, v in q.items()}, self.headers.get("X-CAR")))
             if not auth:
                 return self.reply(401, "")
-            if "stop" in q:
+            if "hold" in q:
+                s.update(hold=q["hold"] != ["0"], hold_c=float(q["c"][0]) if "c" in q else None, hold_by="page", hold_s=None, program_c=19.6)
+            if q.get("hold") == ["0"]:
+                pass
+            elif "stop" in q:
                 s.update(control="error", control_reason="cancelled")
             else:
                 s.update(control="running", target_c=float(q["c"][0]))
                 left[0] = 4
-            self.reply(202, json.dumps({k: s[k] for k in ("control", "control_reason", "presses", "target_c")}))
+            self.reply(202, json.dumps({k: s[k] for k in ("control", "control_reason", "presses", "target_c", "hold", "hold_c", "hold_by", "hold_s", "program_c") if k in s}))
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -116,6 +120,22 @@ def test_stale_click_not_sent(tmp_path, outage):
 def test_notice_disappears(tmp_path):
     r, _ = run_page(tmp_path, "click('cp');record();await wait(10000);record()", setpoint_c=23.0)
     assert "12 to 23" in r[0][4] and "schedule change" in r[1][4]
+
+
+def test_hold(tmp_path):
+    r, p = run_page(tmp_path, "L.push($('ch').checked);click('cp');click('cp');click('ch');await wait(7000);L.push([$('ch').checked,$('cs').textContent]);click('ch');await wait(2500);L.push([$('ch').checked,$('cs').textContent])", hold=False)
+    assert p == [("/api/setpoint", {"c": "20.0", "hold": "forever"}, "1"), ("/api/setpoint", {"hold": "0"}, "1")]
+    assert r[0] is False and r[1] == [True, "Holding 20.0 °C. Thermostat would want 19.6 °C."] and r[2][0] is False and "schedule change" in r[2][1]
+
+
+def test_hold_by_home_automation(tmp_path):
+    r, p = run_page(tmp_path, "record();click('cm');await wait(2500)", setpoint_c=25.0, hold=True, hold_c=25.0, hold_by="home", hold_s=7500, program_c=20.0)
+    assert r[0][4] == "Holding 25.0 °C, set by home automation, 2 h 5 min left. Thermostat would want 20.0 °C." and p[0][1] == {"c": "23.0"}
+
+
+def test_hold_with_wrong_password_stays_off(tmp_path):
+    r, _ = run_page(tmp_path, "click('ch');await wait(2500);L.push([$('ch').checked,$('cs').textContent])", auth=False, hold=False)
+    assert r[0][0] is False and "password" in r[0][1]
 
 
 GAS = dict(gas_m3h=0.5, gas_cost_h=0.75, gas_today_m3=2.5, gas_today_cost=3.75, gas_today_since="00:00", gas_price=1.5, gas_currency="EUR")

@@ -61,6 +61,7 @@ static bool setupMode = false, apFallback = false;
 static uint32_t restartAt = 0;
 
 static ButtonController control;  // presses + and −, ESP32-C3 only
+static Hold hold;                 // keeps the temperature across program switches
 
 // ---- turning radio off ----
 // The radio is the main heat source and a reader near the thermostat warms its sensor. Requesting /api/state?sleep=55 allows
@@ -206,25 +207,89 @@ static void emitControl() {
   if (!HAS_BUTTONS || !cfg.key[0]) { emit("\"control\":null"); return; }
   emit("\"control\":\"%s\",\"control_reason\":\"%s\",\"presses\":%d", NAMES[control.state], control.reason, control.presses);
   control.state == ButtonController::IDLE ? emit(",\"target_c\":null") : emit(",\"target_c\":%.1f", control.target / 5.0);
+  static const char *const WHO[] = {"", "home", "manual", "page"};
+  emit(",\"hold\":%s", hold.active() ? "true" : "false");
+  hold.active() ? emit(",\"hold_c\":%.1f,\"hold_by\":\"%s\"", hold.target / 5.0, WHO[hold.by]) : emit(",\"hold_c\":null,\"hold_by\":null");
+  uint32_t s = hold.left(millis());
+  hold.active() && s != Hold::FOREVER ? emit(",\"hold_s\":%u", (unsigned)(s / 1000)) : emit(",\"hold_s\":null");
+  int prg = hold.active() ? hold.program : hold.state == Hold::RETURNING ? hold.target : setpoint.valid() ? setpoint.v : -1;
+  prg >= 0 ? emit(",\"program_c\":%d.%d", prg / 5, prg % 5 * 2) : emit(",\"program_c\":null");
+  hold.end[0] ? emit(",\"hold_end\":\"%s\"", hold.end) : emit(",\"hold_end\":null");
 }
 
-// POST /api/setpoint?c=20.4 or ?stop=1, username car and upload password or username home and
-// the home automation password, header X-CAR: 1 (a foreign page cannot send it).
+// Stores the hold permanently, only when its target or program changes, and the rest in memory that survives a restart.
+static void manageHold() {
+  hold.tick(control, millis(), linkOk() && setpoint.valid() && mode.valid(), setpoint.v, setpoint.t, mode.v);
+#ifdef HOLD_BACKUP
+  HOLD_BACKUP = hold.record(millis());
+#endif
+  Hold::Record z;
+  Hold::Memory p = hold.memory(millis(), z);
+  if (p != Hold::KEEP) saveHold(p == Hold::STORE ? &z : nullptr);
+}
+
+// Target temperature from the address in fifths of °C, 0 = nonsense.
+static int parseFifths(const String &c) {
+  char *end = nullptr;
+  double x = strtod(c.c_str(), &end);
+  return !c.length() || *end || !(x >= 1 && x <= 50) ? 0 : (int)lround(x * 5);
+}
+
+// POST /api/setpoint?c=20.4 once, &hold=360 also holds it for at most that many minutes, &hold=forever without a limit (car only),
+// ?hold=360 without c only extends, ?hold=0 returns the thermostat program, only-if=19 acts only while 19 is being held, ?stop=1 stops pressing and holding.
+// Username car and upload password or username home and the home automation password, header X-CAR: 1 (a foreign page cannot send it).
 static void webSetpoint() {
   if (!HAS_BUTTONS) { web.send(501, "text/plain", "ESP32-C3 with buttons only"); return; }
   if (!cfg.key[0]) { web.send(403, "text/plain", "set upload password first"); return; }
   bool car = web.authenticate("car", cfg.key);
   if (!car && !(homePassword[0] && web.authenticate("home", homePassword))) { web.requestAuthentication(); return; }
   if (!(web.header("X-CAR") == "1")) { web.send(403, "text/plain", "missing X-CAR: 1 header"); return; }
-  if (web.hasArg("stop")) control.stop("cancelled");
-  else {
-    String c = web.arg("c");
-    char *end = nullptr;
-    double x = strtod(c.c_str(), &end);
-    if (!c.length() || *end || !(x >= 0 && x <= 50) || !control.start((int)lround(x * 5), millis())) {
-      web.send(400, "text/plain; charset=utf-8", "Expected c = 12 to 23 °C, e.g. c=20.4");
-      return;
+  const uint32_t now = millis();
+  const Hold::Who by = car ? Hold::PAGE : Hold::HOME;
+  const bool valid = linkOk() && setpoint.valid() && mode.valid();
+  const char *error = nullptr;
+  int code = 400;
+  int c = parseFifths(web.arg("c"));
+  uint32_t duration = 0;
+  if (web.hasArg("hold")) {
+    String d = web.arg("hold");
+    if (d == "forever") duration = Hold::FOREVER;
+    else {
+      char *end = nullptr;
+      long m = strtol(d.c_str(), &end, 10);
+      if (!d.length() || *end || m < 0 || m > 1440) error = "Expected hold = 0 to 1440 minutes";
+      else duration = m * 60000u;
     }
+    if (duration == Hold::FOREVER && !car) error = "hold=forever only for user car";
+  }
+  if (error) {}
+  else if (web.hasArg("only-if") && (!hold.active() || hold.target != parseFifths(web.arg("only-if")))) {
+    error = "something else is being held";
+    code = 409;
+  } else if (web.hasArg("stop")) {
+    control.stop("cancelled");
+    hold.drop("cancelled", now);  // after a boost the temperature is returned, otherwise nothing more is pressed
+  } else if (web.hasArg("hold") && !duration) {
+    if (web.hasArg("c")) error = "hold=0 goes without c";
+    else hold.release("command", now);
+  } else if (web.hasArg("hold") && !web.hasArg("c")) {
+    if (!hold.extend(duration, now)) {
+      error = hold.active() ? hold.denied(hold.target, duration, now) : "nothing is being held";
+      code = 409;
+    }
+  } else if (web.hasArg("hold") || hold.active()) {
+    if (!web.hasArg("hold")) duration = hold.left(now);
+    if (!car && duration > 1440 * 60000u) duration = 1440 * 60000u;  // home automation must not hold without a limit, not even after the page did
+    error = hold.denied(c, duration, now);
+    if (error && c >= ButtonController::TARGET_MIN && c <= ButtonController::BOOST_MAX) code = 409;
+    if (!error) hold.begin(control, c, duration, by, now, valid, setpoint.v);
+  } else {
+    error = hold.once(control, c, now);
+    if (error && c >= ButtonController::TARGET_MIN && c <= ButtonController::TARGET_MAX) code = 409;
+  }
+  if (error) {
+    web.send(code, "text/plain; charset=utf-8", error);
+    return;
   }
   jsonLen = 0;
   emit("{");
@@ -389,11 +454,12 @@ h1{margin:0 0 4px}h2{margin:32px 0 6px;font-size:1.25rem}p{margin:6px 0}a{color:
 .b{white-space:nowrap;padding-left:14px}.b i{display:inline-block;width:17px;margin-right:2px;text-align:center;font-style:normal;font-family:ui-monospace,monospace;background:#2a2a2a;color:#888}
 .b i.o{background:#2b6b80;color:#fff}.b i.n{outline:2px solid #fb7}.b i:nth-child(4){margin-right:9px}
 #ctl button{font:inherit;font-size:1.6rem;width:64px;height:56px;border:0;border-radius:10px;background:#2b6b80;color:#fff}#ctl button:disabled{opacity:.35}
-#gv{font-size:1.6rem;font-weight:700}details{margin:12px 0}input{font:inherit;padding:8px;width:11rem}form button{font:inherit;padding:8px 14px}#ctl #cx{font-size:1rem;width:auto;height:auto;padding:8px 14px}#ct{display:inline-block;min-width:8.5rem;text-align:center;font-size:2rem}
+#gv{font-size:1.6rem;font-weight:700}details{margin:12px 0}input{font:inherit;padding:8px;width:11rem}form button{font:inherit;padding:8px 14px}#ch{width:22px;height:22px;vertical-align:middle}#ctl #cx{font-size:1rem;width:auto;height:auto;padding:8px 14px}#ct{display:inline-block;min-width:8.5rem;text-align:center;font-size:2rem}
 @media(max-width:430px){.b i{width:13px;font-size:.85rem}}</style>
 <h1>CAR reader</h1><p id="st">Loading…</p>
 <div id="ctl" hidden><p class="s">Room temperature setpoint</p><button id="cm" aria-label="Decrease">−</button><b id="ct">–</b><button id="cp" aria-label="Increase">+</button>
-<p id="cs" class="s"></p><button id="cx" hidden>Cancel</button></div>
+<p id="cs" class="s"></p><button id="cx" hidden>Cancel</button>
+<p><label><input type="checkbox" id="ch"> Hold my temperature even when the thermostat switches between moon and sun</label></p></div>
 <div id="gs" hidden><p class="s">Gas, estimate</p><div id="gv">–</div><p class="s" id="gd"></p></div>
 <p class="s">Heating water</p><div id="w">–</div><svg id="g1"></svg><p class="s">Bottom bar: orange = heating, blue = hot water heating</p>
 <table id="t"></table>
@@ -422,7 +488,8 @@ The last half hour message by message as CSV: <a href="/api/history">/api/histor
 <dt>request_raw, dhw_raw</dt><dd>Raw numbers from the thermostat, not °C.</dd>
 <dt>sleep_s</dt><dd>/api/state?sleep=55 allows the reader to turn Wi-Fi off for 55 s after replying (10 to 120 s) so it does not warm the thermostat. Shows how long it will actually turn it off. 0 = will not turn off, e.g. for 2 minutes after opening this page.</dd>
 <dt>gas_m3h, gas_cost_h, gas_today_m3, gas_today_cost, gas_today_since, gas_price, gas_currency</dt><dd>Estimate of the boiler's gas consumption from the heating water temperature, m³ per hour and today's total. All null until the coefficients from your own gas meter are in the firmware. Single hours can be well off. Today's total counts from gas_today_since and starts over after a power loss. Cost is null without a price.</dd>
-<dt>control, target_c, presses</dt><dd>Remote temperature control via + and − buttons (ESP32-C3 only): idle, running, done or error; reason is in control_reason (while running: verifying = presses sent, waiting for confirmation). POST /api/setpoint?c=20.4 (12 to 23 °C), cancel with ?stop=1, username car, upload password and header X-CAR: 1. The thermostat holds the value until the next schedule change.</dd>
+<dt>control, target_c, presses</dt><dd>Remote temperature control via + and − buttons (ESP32-C3 only): idle, running, done or error; reason is in control_reason (while running: verifying = presses sent, waiting for confirmation). POST /api/setpoint?c=20.4 (12 to 23 °C), cancel with ?stop=1. With &hold=360 the temperature is held for at most that many minutes, across program switches too; ?hold=360 without c only extends, ?hold=0 returns the thermostat program, only-if=19 acts only while 19 is being held. Above 23 up to 25 °C only with hold, at most 4 hours and then a 2 hour pause. Sign in with username car, upload password and header X-CAR: 1. Without a hold the thermostat keeps the value until the next schedule change.</dd>
+<dt>hold, hold_c, hold_by, hold_s, hold_end, program_c</dt><dd>Holding a temperature: whether it is held, at what value, who set it (home, manual, page), seconds left (null = no limit), why the last hold ended and what the thermostat program would want. Manual + and − on the thermostat change the held temperature; only during clicking are they overwritten.</dd>
 <dt>full_power</dt><dd>true = Wi-Fi transmits at full power because lower power failed to connect (ESP32-C3 only).</dd>
 <dt>wifi_drops, wifi_longest_s, wifi_reason, start</dt><dd>Since boot: how many times Wi-Fi dropped on its own, longest reconnect time, last disconnect reason code, and chip reset reason (ESP32: 1 = power-on, 3 = software, 9 = brownout).</dd>
 <dt>sleep_pct</dt><dd>Percentage of the last Wi-Fi off period that the whole chip spent asleep. ESP32-C3 only, otherwise 0. Chip sleep is currently disabled because it restarted the board, hence 0.</dd>
@@ -457,14 +524,19 @@ const say=x=>{notice=x;noticeAt=Date.now()},fmt=x=>x==null?'–':x.toFixed(1)+' 
 function controls(){if(Date.now()-noticeAt>8000)notice='';const d=D,z=!d||!d.link_ok||d.setpoint_c==null;if(d)$('ctl').hidden=d.control==null;
 const b=d&&d.control=='running';$('cm').disabled=$('cp').disabled=z;$('cx').hidden=!b;$('ct').textContent=d?fmt(tgt!=null?tgt:b?d.target_c:d.setpoint_c):'–';
 $('cs').textContent=!d?'':notice||(z?'Cannot set without valid link data.':tgt!=null?'Sending shortly…':b?(d.control_reason=='verifying'?'Sent, waiting for thermostat confirmation…':'Setting, thermostat currently at '+fmt(d.setpoint_c)+'…'):
-d.control_reason=='cancelled'?'Cancelled.':d.control=='error'?'Failed to set '+fmt(d.target_c)+': '+d.control_reason:d.control=='done'&&d.control_reason?'Done, '+d.control_reason+'.':'Holds until the next schedule change on the thermostat.')}
-function step(s){if(!D||D.setpoint_c==null)return;const n=Math.round(((tgt!=null?tgt:D.control=='running'?D.target_c:D.setpoint_c)+s*.2)*5)/5;
+d.control_reason=='cancelled'?'Cancelled.':d.control=='error'?'Failed to set '+fmt(d.target_c)+': '+d.control_reason:d.control=='done'&&d.control_reason?'Done, '+d.control_reason+'.':d.hold?'Holding '+fmt(d.hold_c)+({home:', set by home automation',manual:', set by hand on the thermostat'}[d.hold_by]||'')+(d.hold_s!=null?', '+Math.floor(d.hold_s/3600)+' h '+Math.floor(d.hold_s%3600/60)+' min left':'')+(d.program_c!=null?'. Thermostat would want '+fmt(d.program_c):'')+'.':'Stays until the next schedule change on the thermostat.'+(END[d.hold_end]||''));
+$('ch').disabled=z;if(d&&!holdBusy)$('ch').checked=!!d.hold}
+const END={expired:' The hold ended, time ran out.',restart:' The hold ended because the reader lost power.','cannot set':' The hold ended, the temperature could not be set.','manual out of range':' The hold ended by a manual change on the thermostat.','no program':' The hold ended, the original temperature is unknown.'};let holdBusy=false;
+function step(s){if(!D||D.setpoint_c==null)return;let n=Math.round(((tgt!=null?tgt:D.control=='running'?D.target_c:D.setpoint_c)+s*.2)*5)/5;if(s<0&&n>23)n=23;
 if(n<12||n>23)say('Remote setpoint is limited to 12 to 23 °C.');else{notice='';tgt=n;clearTimeout(timer);const at=Date.now();
 // Sleeping phone or outage: a stale click is not sent.
 timer=setTimeout(()=>{if(D&&D.link_ok&&D.setpoint_c!=null&&performance.now()-T0<6000&&Date.now()-at<5000)return send('c='+n.toFixed(1));tgt=null;say('Not sent, please try again.');controls()},1500)}controls()}
 async function send(q){const c=tgt;try{const r=await fetch('/api/setpoint?'+q,{method:'POST',headers:{'X-CAR':'1'},signal:AbortSignal.timeout(60000)});
 if(r.status==202){notice='';if(D)Object.assign(D,await r.json())}else say(r.status==401?'Cannot set without the right password. Username is car, password is the upload password.':await r.text())}
 catch(e){say('Reader did not respond, please try again.')}if(tgt==c)tgt=null;controls()}
+$('ch').onchange=async()=>{const z=$('ch').checked,c=tgt!=null?tgt:D&&(D.control=='running'?D.target_c:D.setpoint_c);clearTimeout(timer);
+if(z&&!(c>=12&&c<=23)){say('Only 12 to 23 °C can be held.');return controls()}
+holdBusy=true;await send(z?'c='+c.toFixed(1)+'&hold=forever':'hold=0');holdBusy=false;tgt=null;controls()};
 $('cm').onclick=()=>step(-1);$('cp').onclick=()=>step(1);$('cx').onclick=()=>{clearTimeout(timer);tgt=null;send('stop=1')};
 async function f(){try{const d=await(await fetch('/api/state',{signal:AbortSignal.timeout(4000)})).json();D=d;T0=performance.now();
 d.c=[d.cycles,d.errors,d.drops].join(' / ');$('w').textContent=d.heating_water_c==null?'–':d.heating_water_c.toFixed(1)+' °C';
@@ -563,6 +635,10 @@ void setup() {
   loadHomePassword(homePassword, sizeof homePassword);
 #ifdef GAS_BACKUP
   gas.restore(GAS_BACKUP);
+#endif
+#ifdef HOLD_BACKUP
+  Hold::Record z;
+  if (!hold.restore(HOLD_BACKUP, millis()) && loadHold(z)) hold.afterPowerLoss(z, millis());
 #endif
   setupMode = cfg.magic != MAGIC || cfg.checksum != computeChecksum() || !cfg.ssid[0];
   if (setupMode) {
@@ -783,6 +859,7 @@ void loop() {
     Serial.printf("no valid data, input level %u, errors %u, glitches %u\n", (unsigned)(readInput()),
                   (unsigned)dec.errors, (unsigned)dec.glitches);
   }
+  manageHold();
   setButton(control.tick(millis(), linkOk() && setpoint.valid() && mode.valid(), setpoint.v, setpoint.t, mode.v));
   if (restartAt && (int32_t)(millis() - restartAt) >= 0) { trace(102, restartAt); ESP.restart(); }
   // Longer delay = less CPU work and more chances to sleep the radio, so the reader runs cooler.
