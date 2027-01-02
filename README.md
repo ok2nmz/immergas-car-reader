@@ -44,6 +44,7 @@ and board revisions are untested and may differ.
 - domestic hot water *setting* (about 1 °C)
 - whether the thermostat asks for heat, and its mode (the names of both modes are likely, not confirmed on the display)
 - boiler state: idle, heating, hot water tank
+- optionally an estimate of the gas used, after you [fit it to your own gas meter](#gas-estimate) (off by default)
 - the raw 7-byte messages, about the last 30 minutes
 
 It does **not** read boiler fault codes (no boiler fault was recorded, so any encoding is unknown), flame, burner power, water pressure or the
@@ -157,9 +158,9 @@ your board, it differs between WeMos versions. Disconnect the thermostat wires b
 the reader has no Wi-Fi for 5 minutes. Anyone in range who knows the password could then reconfigure the reader.
 
 If you set an update password, new versions can be uploaded at `/update`, user `car`. Sending `clear` over the serial port
-erases the stored Wi-Fi settings.
+erases the stored Wi-Fi settings and the home automation password.
 
-The web page and the API have no password and use plain HTTP. Keep the reader on a trusted network and do not expose it to
+Reading needs no password, changing anything does. Everything uses plain HTTP. Keep the reader on a trusted network and do not expose it to
 the internet. It contacts `pool.ntp.org` for the time; the time zone is fixed to Central Europe in the source.
 
 ## ESP32-C3: lower power and remote setpoint
@@ -224,10 +225,64 @@ for the user `car` and the update password.
 One press changes 0.1 °C, while the link reports 0.2 °C steps every 6.3 s. The reader works out how many presses it needs, sends up to 10
 in a row, then checks the setpoint the thermostat itself reports and corrects the rest, so a missed press does not matter. It accepts 12 to 23 °C and stops with an error if the value does not move, moves the wrong way, or takes too long.
 Watch `control` (`idle`, `running`, `done`, `error`), `control_reason`, `target_c` and `presses` in `/api/state`.
-In automatic mode the thermostat keeps the value until its next program switch. Without an update password it is disabled.
+In automatic mode the thermostat keeps the value until its next program switch, unless you [hold it](#holding-a-temperature).
+Without an update password it is disabled.
 
 Check before closing: with the reader unpowered both dots are at about 5 V. Pressing the real − takes the “−” dot to 0 V and the
 “+” dot to about 1.8 V. If it is the other way round, swap the two wires.
+
+### Holding a temperature
+
+On its own, the thermostat drops a changed setpoint at the next switch between moon and sun. With a hold the reader notices the switch on the
+link and clicks the wanted value back. The web page has a checkbox for it, the API uses the same address as above:
+
+| Request (`POST /api/setpoint?…`) | What it does |
+|---|---|
+| `c=20.4&hold=360` | **hold**: keeps 20.4 °C for at most 360 minutes (1 to 1440), then returns to the program |
+| `c=20.4&hold=forever` | holds without a time limit, only for the user `car` |
+| `c=24.5&hold=120` | **boost**: above 23 up to 25 °C, only with `hold` and at most 240 minutes |
+| `hold=360` | **extend**: a new time limit counted from now, temperature unchanged; 409 if nothing is held |
+| `hold=0` | **release**: ends the hold and returns the temperature the thermostat program wants |
+| `c=21` during a hold | changes the held temperature, the time limit keeps running |
+| `…&only-if=19` | does the rest only while exactly 19 °C is being held, otherwise 409 and nothing happens |
+| `stop=1` | stops pressing and ends the hold without returning to the program, except after a boost |
+
+    curl -u car:<update password> -H "X-CAR: 1" -X POST "http://<address>/api/setpoint?c=20.4&hold=360"
+    curl -u car:<update password> -H "X-CAR: 1" -X POST "http://<address>/api/setpoint?hold=0"
+
+Accepted requests answer 202 with the control fields as JSON, refused ones 400 (bad value) or 409 (not possible now) with the reason as text.
+
+Rules:
+
+- **A manual change wins.** When someone presses + or − on the thermostat and the value lasts about 15 s, it becomes the held one. Exceptions: a
+  change made while the reader is pressing, or during a link outage longer than a minute, is overwritten. If a manual value is outside the
+  range the reader may hold, the hold ends.
+- **A boost lasts at most 4 hours in total**, extensions included, **and then needs a 2 hour pause**. It is meant for times when the room sensor is misled, for
+  example by air conditioning, and the boiler should run anyway.
+- **Return to the program.** When a hold expires or is released, the reader clicks back the temperature the program wants, even if the program
+  switched meanwhile. After a boost it keeps trying until the link confirms at most 23 °C, also after a restart.
+- A hold survives a restart. After a power loss one with a time limit ends and returns to the program, one without a limit continues.
+- If the thermostat does not respond, the reader gives up after three attempts and refuses commands for 30 minutes. If the value moves the wrong way twice in
+  a row (swapped wires), it does not press for a day.
+
+For unattended use, prefer a time limit and extend it regularly. If your home automation dies, the thermostat then returns to its own program.
+
+**Boost has not been tried on a real thermostat.** The hold logic has been tested mainly against a simulated one. Watch the first
+boost in person and check that the temperature really comes back down.
+
+| Field in `/api/state` | Meaning |
+|---|---|
+| `hold`, `hold_c` | whether a temperature is held, and which |
+| `hold_by` | who set it: `home` (home automation), `manual` (on the thermostat), `page` (user `car`) |
+| `hold_s` | seconds left, `null` = no limit |
+| `program_c` | what the thermostat program would want, `null` = not known yet |
+| `hold_end` | why the last hold ended: `expired`, `command`, `cancelled`, `restart`, `cannot set`, `manual out of range`, `no program` |
+
+### Separate account for home automation
+
+The update password can replace the whole firmware, so do not give it to your home automation. Set a second password on the web page under
+*Gas price and home automation password*, or with `POST /api/home-password` (user `car`, header `X-CAR: 1`, password in the body as `new=…`, 8 to 32
+characters, empty removes it). It belongs to the user `home`, which **may only use `/api/setpoint`** and cannot hold for longer than 24 hours at a time.
 
 ### Wi-Fi inside the wall
 
@@ -271,6 +326,55 @@ Example with made-up values:
 | `b4`, `b5`, `b7` | raw boiler bytes |
 | `cycles`, `errors`, `glitches`, `drops` | messages, errors, glitches, buffer overruns |
 | `level`, `rssi`, `memory` | input level, Wi-Fi signal, free memory |
+
+## Gas estimate
+
+The link shows neither the flame nor the gas flow, but the heating water temperature follows the burner closely enough for an estimate. It is
+**off by default**: all `gas_*` fields are `null` and the page hides them, because the coefficients are different in every house. They are all
+in one file, [gas_config.h](firmware/car_reader/gas_config.h):
+
+| Setting | Meaning |
+|---|---|
+| `GAS_PER_DEGREE` | m³/h per °C between heating water and room; 0 switches the estimate off |
+| `GAS_PER_WARMING` | m³/h per °C/h by which the heating water warmed over the last 10 minutes |
+| `GAS_TANK` | m³/h while heating the hot water tank |
+| `GAS_MAX` | the most the boiler can burn, m³/h; required once the estimate is on |
+| `GAS_PRICE`, `GAS_CURRENCY` | price per m³ and its label, such as `"EUR"`. With price 0 no cost or currency is shown |
+
+    heating:   m³/h = GAS_PER_DEGREE × (water − room) + GAS_PER_WARMING × warming     (limited to 0 … GAS_MAX)
+    hot tank:  m³/h = GAS_TANK
+
+**Getting the numbers from your gas meter:**
+
+1. For two or three cold days write down the gas meter every full hour, with as many decimals as it shows. A photo with a time stamp is enough, and
+   hours may be missing. Include a few hours with hot water heating. Leave out hours when a gas cooker or another appliance was running.
+2. At the same time save `/api/state` once a minute: `time`, `boiler_state`, `heating_water_c` and `room_c`.
+3. For every hour between two meter readings add up
+   - `A`: for each minute with `heating`, (water − room) / 60, in °C·h
+   - `B`: for each minute with `heating`, water now − water a minute ago, in °C
+   - `T`: minutes with `likely tank` / 60, in hours
+   - `G`: gas burned according to the meter, in m³
+4. Find the coefficients for which `G ≈ GAS_PER_DEGREE·A + GAS_PER_WARMING·B + GAS_TANK·T` fits all hours best (least squares):
+
+       import numpy as np
+       # one row per hour: A, B, T, G
+       d = np.loadtxt("hours.csv", delimiter=",")
+       print(np.linalg.lstsq(d[:, :3], d[:, 3], rcond=None)[0])
+
+   Without any hour of hot water heating, leave out the `T` column and set `GAS_TANK` from the boiler's data sheet.
+5. Take `GAS_MAX` from the highest gas consumption in the data sheet. Fill everything in, flash, and compare a day you did not use for the fit.
+
+Two or three dozen hours are a reasonable minimum. Single hours can still be well off, daily totals less so. Repeat the fit after changes to the heating system.
+
+On ESP32-C3 the price can also be changed on the web page or with `POST /api/price` (user `car`, header `X-CAR: 1`, `m3=1.50`); the saved
+value then wins over the one in the code. On ESP8266 only the code counts.
+
+| Field in `/api/state` | Meaning |
+|---|---|
+| `gas_m3h`, `gas_cost_h` | estimate for right now, per hour |
+| `gas_today_m3`, `gas_today_cost` | today's total; starts over at midnight and after a power loss |
+| `gas_today_since` | since when today's total counts, local time |
+| `gas_price`, `gas_currency` | the price used |
 
 ## Tests
 
