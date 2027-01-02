@@ -94,6 +94,16 @@ int main() {
     { World s; s.run(20); s.hold(125, 7200000); s.run(600); s.switchTo(1); s.run(f / 1000.); s.powerLoss(); s.run(300); T(abs(s.c() - 100) <= 1); }
     { World s; s.night = s.tenths = 170; s.run(20); s.hold(105, 3600000); s.run(300); s.d.release("command", s.t); s.run(4); s.switchTo(1); s.run(f / 1000.); s.reboot(); s.run(300); T(abs(s.c() - 100) <= 1); }
     { World s; s.night = s.tenths = 170; s.run(20); s.hold(105, 3600000); s.run(300); s.d.release("command", s.t); s.run(4); s.switchTo(1); s.run(f / 1000.); s.hold(105, 3600000); s.run(200); s.d.release("command", s.t); s.run(200); T(abs(s.c() - 100) <= 1); } }
+  // Fourth round.
+  for (int phase = 0; phase < 1800; phase += 300) for (int deaf : {600, 1200, 5400}) { World s; s.run(20); s.hold(125, 7200000); s.run(7100); double up = phase; // without Wi-Fi the board restarts every 30 minutes: waiting for the next attempt must go on
+    s.deaf = true; for (int i = 0; i < deaf + 4 * 3600; i += 10) { if (i >= deaf) s.deaf = false; s.run(10); if ((up += 10) >= 1800) up = 0, s.reboot(); } T(s.c() == 98 && !s.d.active()); }
+  { World s; s.run(20); s.hold(125, 7200000); s.run(7100); s.deaf = true; for (int i = 0; i < 12 * 60; i++) { s.run(60); if (i % 7 == 0) s.reboot(); } T(s.presses < 300); } // and restarts must not add attempts
+  { World s; s.run(20); s.tenths = 246; s.run(20); s.hold(100, 3600000); s.run(3720); T(s.c() == 115 && !s.d.active()); } // returning never goes above 23 °C
+  { World s; s.run(20); s.tenths = 246; s.run(20); s.hold(100, 3600000); s.run(3590); s.deaf = true; s.run(5 * 86400); T(s.presses < 150); }
+  { World s; s.run(20); s.hold(125, 600000); s.run(800); T(s.c() == 98 && !s.d.active() && s.d.state == Hold::NONE); s.swapped = true; for (int i = 0; i < 2; i++) { s.d.once(s.n, 105, s.t); s.run(120); } T(s.d.once(s.n, 105, s.t)); s.powerLoss(); s.run(60); T(s.d.once(s.n, 105, s.t)); } // the ban survives a power loss even during the pause
+  for (int f = 0; f <= 12000; f += 500) { World s; s.run(20); s.hold(125, 7200000); s.run(1 + f / 1000.); int c0 = s.tenths; s.d.release("command", s.t); int top = c0; for (int i = 0; i < 1200; i++) { s.run(0.1); if (s.tenths > top) top = s.tenths; } T(top <= c0 + 1 && s.c() == 98 && !s.d.active()); } // release stops climbing at once
+  { World s; s.deaf = true; s.run(20); for (int i = 0; i < 1440; i++) { s.d.once(s.n, 105, s.t); s.run(60); } T(s.presses < 2200); } // one-time setting and a thermostat that does not respond
+  { World s; s.run(20); for (int i = 0; i < 5; i++) { s.d.once(s.n, 105, s.t); s.run(1); s.n.stop("cancelled"); s.run(20); } T(!s.d.once(s.n, 100, s.t)); s.run(60); T(s.c() == 100); } // cancelling is not a failure
   for (int q = FIRST_SEED; q < FIRST_SEED + 80; q++) { // random sequence of events: above 23 °C at most 4 h of live link plus a little for returning
     srand(q); World s; s.run(20); double above = 0, longest = 0; for (int i = 0; i < 400; i++) { int k = rand() % 17; uint32_t h = (rand() % 5) * 3600000u + 60000;
         if (k < 3) s.hold(116 + rand() % 10, h); else if (k == 3) s.hold(80 + rand() % 36, h); else if (k == 4) s.d.release("command", s.t); else if (k == 5) s.reboot(); else if (k == 6) s.link = !s.link; else if (k == 7) s.switchTo(3 - s.mode);

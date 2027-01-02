@@ -25,7 +25,7 @@ class Hold {
   static constexpr uint32_t SWAPPED_MS = 24 * 3600000u;  // temperature went the wrong way twice in a row: no presses at all for a day
   enum State : uint8_t { NONE, HOLDING, RETURNING };
   enum Who : uint8_t { NOBODY, HOME, MANUAL, PAGE };
-  struct Record { uint32_t magic; int32_t state, target, program, mode, by, raised, attempts, switched; uint32_t left, boost, pause, ban, checksum; };
+  struct Record { uint32_t magic; int32_t state, target, program, mode, by, raised, attempts, switched; uint32_t left, boost, pause, ban, wait, checksum; };
 
   State state = NONE;
   int target = 0;  // in fifths of °C; when RETURNING, where it returns to
@@ -142,13 +142,27 @@ class Hold {
       if (state == HOLDING && program < 0 && !(raised_ && current > ButtonController::TARGET_MAX)) program = current;
       if (state == NONE) return;
       if (current == target) settled();
-      else if (attempts_ && !switched_) postpone(now, current);  // neither an outage nor a restart bypasses the delay
+      else if (postponed_ && !switched_) {  // neither an outage nor a restart bypasses or prolongs the delay
+        waiting_ = true;
+        postponedC_ = current;
+      } else if (attempts_ && !switched_) postpone(now, current);
       else press(r, now);
       return;
     }
-    if (r.state == ButtonController::RUNNING) return;
+    if (r.state == ButtonController::RUNNING) {
+      if (state == RETURNING && r.target != target) {  // released while pressing: do not finish the old target first
+        if (attempts_ && ++changes_ <= 10) attempts_--;
+        press(r, now);
+      }
+      return;
+    }
     if (once_ && state == NONE) {
       once_ = false;
+      onceDeaf_ = r.deaf ? onceDeaf_ + 1 : r.state == ButtonController::DONE ? 0 : onceDeaf_;
+      if (onceDeaf_ >= 3) {
+        ban(now, DEAF_MS);
+        onceDeaf_ = 0;
+      }
       if (r.state == ButtonController::DONE) wrongWay_ = 0;
       else if (r.wrongWay && ++wrongWay_ >= 2) {
         ban(now, SWAPPED_MS);
@@ -180,8 +194,7 @@ class Hold {
     }
     if (current == target) return settled();
     if (postponed_) {
-      uint32_t wait = attempts_ <= 1 ? 60000u : attempts_ == 2 ? 300000u : attempts_ < 6 ? 1800000u : 7200000u;
-      if (now - postponedAt_ >= wait) return press(r, now);
+      if (!wait(now)) return press(r, now);
       if (current == postponedC_) {  // still what the last attempt left behind
         other_ = false;
         return;
@@ -211,7 +224,7 @@ class Hold {
   }
 
   Record record(uint32_t now) const {
-    Record z = {MAGIC, state, target, program, mode_, by, raised_, attempts_, settling_ && switched_, left(now), boost() ? now - boostAt_ : 0, pause(now), ban(now), 0};
+    Record z = {MAGIC, state, target, program, mode_, by, raised_, attempts_, settling_ && switched_, left(now), boost() ? now - boostAt_ : 0, pause(now), ban(now), wait(now), 0};
     z.checksum = sum(z);
     return z;
   }
@@ -233,6 +246,11 @@ class Hold {
       pauseMs_ = z.pause;
     }
     if (z.ban) ban(now, z.ban);
+    if (z.wait && state != NONE) {  // waiting for the next attempt goes on, otherwise frequent restarts would put it off forever
+      postponed_ = true;
+      postponedAt_ = now;
+      waitMs_ = z.wait;
+    }
     raised_ = z.raised;
     attempts_ = z.attempts;
     settling_ = switched_ = z.switched;
@@ -247,7 +265,7 @@ class Hold {
   enum Memory : uint8_t { KEEP, STORE, ERASE };
   Memory memory(uint32_t now, Record &z) {
     bool wanted = state != NONE || raised_ || pause(now) || ban(now);
-    uint32_t cur[7] = {(uint32_t)wanted, wanted ? state : 0u, wanted ? (uint32_t)target : 0, wanted ? (uint32_t)program : 0, wanted ? (uint32_t)mode_ : 0, wanted ? (uint32_t)raised_ : 0, wanted ? duration() : 0};
+    uint32_t cur[9] = {(uint32_t)wanted, wanted ? state : 0u, wanted ? (uint32_t)target : 0, wanted ? (uint32_t)program : 0, wanted ? (uint32_t)mode_ : 0, wanted ? (uint32_t)raised_ : 0, wanted ? duration() : 0, pause(now) > 0, ban(now) ? banMs_ : 0};
     if (known_ && !memcmp(cur, stored_, sizeof stored_)) return KEEP;
     known_ = true;
     memcpy(stored_, cur, sizeof stored_);
@@ -256,13 +274,14 @@ class Hold {
   }
 
  private:
-  static constexpr uint32_t MAGIC = 0xD2900005;
+  static constexpr uint32_t MAGIC = 0xD2900006;
   static uint32_t sum(const Record &z) {
     uint32_t w[sizeof(Record) / 4], s = 0x1234;
     memcpy(w, &z, sizeof w);
     for (size_t i = 0; i + 1 < sizeof w / 4; i++) s = s * 31 + w[i];
     return s;
   }
+  uint32_t wait(uint32_t now) const { return postponed_ && now - postponedAt_ < waitMs_ ? waitMs_ - (now - postponedAt_) : 0; }
   bool boost() const { return state == HOLDING && target > ButtonController::TARGET_MAX; }
   uint32_t pause(uint32_t now) const { return pausing_ && now - pauseAt_ < pauseMs_ ? pauseMs_ - (now - pauseAt_) : 0; }
   void boostEnd(uint32_t now) {
@@ -284,7 +303,7 @@ class Hold {
     program = -1;
     waiting_ = other_ = postponed_ = false;
     state = to < 0 ? NONE : RETURNING;
-    target = to < 0 ? 0 : to < ButtonController::TARGET_MIN ? ButtonController::TARGET_MIN : to > ButtonController::BOOST_MAX ? ButtonController::BOOST_MAX : to;
+    target = to < 0 ? 0 : to < ButtonController::TARGET_MIN ? ButtonController::TARGET_MIN : to > ButtonController::TARGET_MAX ? ButtonController::TARGET_MAX : to;  // above 23 °C only as a boost
   }
   // The thermostat shows what it should.
   void settled() {
@@ -297,6 +316,7 @@ class Hold {
     waiting_ = postponed_ = true;
     other_ = false;
     postponedAt_ = now;
+    waitMs_ = attempts_ <= 1 ? 60000u : attempts_ == 2 ? 300000u : attempts_ < 6 ? 1800000u : 7200000u;
     postponedC_ = current;
   }
   void clear() {
@@ -315,9 +335,9 @@ class Hold {
     waiting_ = true;
     other_ = postponed_ = false;
   }
-  uint32_t stored_[7] = {};
+  uint32_t stored_[9] = {};
   bool known_ = false;
-  int mode_ = 0, attempts_ = 0, offlineTries_ = 0, wrongWay_ = 0, changes_ = 0, otherC_ = 0, postponedC_ = 0;
-  uint32_t since_ = 0, duration_ = 0, changedAt_ = 0, postponedAt_ = 0, otherAt_ = 0, offlineAt_ = 0, boostAt_ = 0, pauseAt_ = 0, pauseMs_ = 0, banAt_ = 0, banMs_ = 0;
+  int mode_ = 0, attempts_ = 0, offlineTries_ = 0, wrongWay_ = 0, changes_ = 0, onceDeaf_ = 0, otherC_ = 0, postponedC_ = 0;
+  uint32_t since_ = 0, duration_ = 0, changedAt_ = 0, postponedAt_ = 0, waitMs_ = 0, otherAt_ = 0, offlineAt_ = 0, boostAt_ = 0, pauseAt_ = 0, pauseMs_ = 0, banAt_ = 0, banMs_ = 0;
   bool unsure_ = false, settling_ = false, switched_ = false, waiting_ = false, postponed_ = false, other_ = false, offline_ = false, pausing_ = false, banned_ = false, raised_ = false, once_ = false;
 };

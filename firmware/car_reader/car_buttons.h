@@ -24,6 +24,7 @@ class ButtonController {
   State state = IDLE;
   const char *reason = "";
   bool wrongWay = false;  // ended because the temperature moves the other way
+  bool deaf = false;      // ended because the thermostat does not respond to presses
   int target = 0, presses = 0;
 
   bool start(int c, uint32_t now, int highest = TARGET_MAX) {
@@ -39,7 +40,7 @@ class ButtonController {
     since_ = pressed_ && now - lastPress_ < 30000 ? lastPress_ : now - 30000;
     mode_ = -1;
     reason = "";
-    wrongWay = false;
+    wrongWay = deaf = false;
     state = RUNNING;
     return true;
   }
@@ -77,7 +78,8 @@ class ButtonController {
       if (delta < 0) wrongWay = true;
       if (delta < 0) return finish(ERROR, "value moving wrong way, swapped buttons?");
       if (!delta) {
-        if (++stalls_ >= STALLS_MAX) return finish(ERROR, "thermostat not responding to presses");
+        deaf = ++stalls_ >= STALLS_MAX;
+        if (deaf) return finish(ERROR, "thermostat not responding to presses");
       } else {
         stalls_ = 0;
         int over = (current - target) * dir_;
