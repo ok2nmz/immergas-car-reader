@@ -98,6 +98,8 @@ int main(int,char**v){ std::string m=v[1];
     CHECK(post("c","20.4")==202);web.a["sleep"]="55";CHECK(has(stateJ(),"\"sleep_s\":0"));web.a.clear();for(int i=0;i<180&&!BTN_DIR;i++)runLoop(100000);CHECK(BTN_DIR==-1&&BTN_PRESSES==100);runLoop(300000);CHECK(!BTN_DIR); // minus pressed and released right away
     runLoop(120000000);auto j=stateJ();CHECK(has(j,"\"control\":\"error\"")&&has(j,"not responding")&&has(j,"\"target_c\":20.4"));CHECK(BTN_PRESSES==1400&&!BTN_DIR);
     int t=BTN_PRESSES;CHECK(post("c","22.8")==202);for(int i=0;i<180&&!BTN_DIR;i++)runLoop(100000);CHECK(BTN_DIR==1);CHECK(post("stop","1")==202);runLoop(100000);CHECK(!BTN_DIR&&has(stateJ(),"cancelled"));runLoop(30000000);CHECK(BTN_PRESSES==t+1);
+    web.user="home";CHECK(post("c","22")==401);strcpy(homePassword,"home12345");web.pass="wrong1234";CHECK(post("c","22")==401);web.pass="home12345";CHECK(post("c","22")==202); // home account: needs its own password, may only set the temperature
+    web.a["new"]="other1234";web.get("/api/home-password");CHECK(web.code==401);web.a.clear();web.a["m3"]="2";web.get("/api/price");CHECK(web.code==401);web.a.clear();web.get("/api/crash");CHECK(web.code==401);web.user="car";web.pass="";runLoop(20000000);
     memset(cfg.key,0,33);CHECK(post("c","20")==403&&has(stateJ(),"\"control\":null"));R.resize(ri);strcpy(cfg.key,"pass12345");runLoop(30000000);CHECK(post("c","20")==202);runLoop(1000000);CHECK(has(stateJ(),"not reporting")&&BTN_PRESSES==t+1);
     CHECK(dec.errors<=1&&jsonLen<sizeof json);} // link cut mid-message = one error
   if(m=="sleep"){ // ESP32-C3: with radio off the whole chip sleeps and must not miss a single message
@@ -126,7 +128,7 @@ int main(int,char**v){ std::string m=v[1];
   if(m=="gas"){bus(1000000,2300);setup();gasPrice=10;runLoop(500000);CHECK(has(stateJ(),"\"gas_m3h\":null"));runLoop(3500000000ull);auto j=stateJ(); // water 55.0, room 20.0, made-up coefficient 0.02: 0.70 m3/h
     CHECK(has(j,"\"gas_m3h\":0.70,\"gas_cost_h\":7.00,"));CHECK(has(j,"\"gas_today_m3\":0.68,")&&has(j,"\"gas_today_cost\":6.80,\"gas_price\":10.00,\"gas_currency\":\"EUR\","));
     gasPrice=0;j=stateJ();CHECK(has(j,"\"gas_m3h\":0.70,\"gas_cost_h\":null,")&&has(j,"\"gas_today_cost\":null,\"gas_price\":null,\"gas_currency\":null,"));gasPrice=10;runLoop(300000000);CHECK(has(stateJ(),"\"gas_m3h\":null,\"gas_cost_h\":null,\"gas_today_m3\":0.70,"));
-    web.authed=false;strcpy(cfg.key,"pass12345");web.a["m3"]="20";web.get("/api/price");CHECK(web.code==401);web.authed=true;web.get("/api/price");CHECK(web.code==403);web.xcar="1";web.get("/api/price");CHECK(web.code==501&&gasPrice==10);}
+    web.authed=false;strcpy(cfg.key,"pass12345");web.a["m3"]="20";web.get("/api/price");CHECK(web.code==401);web.authed=true;web.get("/api/price");CHECK(web.code==403);web.xcar="1";web.get("/api/price");CHECK(web.code==501&&gasPrice==10);web.get("/api/home-password");CHECK(web.code==501);}
   if(m=="gas_off"){bus(1000000,60);setup();gasPrice=10;runLoop(90000000);auto j=stateJ(); // as shipped, without coefficients
     CHECK(!Gas::ENABLED&&has(j,"\"gas_m3h\":null,\"gas_cost_h\":null,\"gas_today_m3\":null,\"gas_today_cost\":null,\"gas_today_since\":null,\"gas_price\":null,\"gas_currency\":null,")&&gas.today.m3==0);}
   if(m=="corrupt"){setup();CHECK(WiFi.ap);CHECK(setupMode);}

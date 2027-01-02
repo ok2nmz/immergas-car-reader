@@ -96,7 +96,7 @@ def test_password_never_printed():
     prints = re.findall(r"(?:Serial\.print\w*|emit|web\.send\w*|snprintf)\((?:[^;]|\n)*?;", code)
     assert prints
     for v in prints:
-        assert "cfg.key" not in v and "cfg.password" not in v.replace("cfg.password[0] ?", ""), v
+        assert "cfg.key" not in v and "homePassword" not in v and "cfg.password" not in v.replace("cfg.password[0] ?", ""), v
 
 
 def test_ota_receives_its_headers():

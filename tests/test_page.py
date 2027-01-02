@@ -48,7 +48,7 @@ def run_page(tmp_path, steps, auth=True, **overrides):
 
         def do_POST(self):
             q = parse_qs(urlparse(self.path).query)
-            if self.path == "/api/price":
+            if self.path in ("/api/price", "/api/home-password"):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
                 posts.append((self.path, {k: v[0] for k, v in parse_qs(body, keep_blank_values=True).items()}, self.headers.get("X-CAR")))
                 return self.reply(200 if auth else 401, "Saved.", "text/plain")
@@ -119,7 +119,7 @@ def test_notice_disappears(tmp_path):
 
 
 GAS = dict(gas_m3h=0.5, gas_cost_h=0.75, gas_today_m3=2.5, gas_today_cost=3.75, gas_today_since="00:00", gas_price=1.5, gas_currency="EUR")
-SHOW = "L.push([$('gv').textContent,$('gd').textContent,$('sr').textContent,$('gs').hidden,$('se').hidden])"
+SHOW = "L.push([$('gv').textContent,$('gd').textContent,$('sr').textContent,$('gs').hidden,$('fp').hidden])"
 
 
 def test_gas(tmp_path):
@@ -144,6 +144,13 @@ def test_gas_price(tmp_path, auth):
     r, p = run_page(tmp_path, "$('fp').m3.value='1,75';$('fp').requestSubmit();await wait(500);" + SHOW, auth=auth, **GAS)
     assert p == [("/api/price", {"m3": "1.75"}, "1")]
     assert r[0][2] == ("Saved." if auth else "Not possible without the upload password.")
+
+
+@pytest.mark.parametrize("auth", [True, False])
+def test_home_password(tmp_path, auth):
+    r, p = run_page(tmp_path, "$('fh').new.value='secret word&1';$('fh').requestSubmit();await wait(500);L.push([$('se').hidden,$('sr').textContent])", auth=auth)
+    assert p == [("/api/home-password", {"new": "secret word&1"}, "1")]
+    assert r[0] == [False, "Saved." if auth else "Not possible without the upload password."]
 
 
 def test_board_without_buttons_hides_controls(tmp_path):

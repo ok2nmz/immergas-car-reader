@@ -24,6 +24,8 @@ static inline void traceInit() {}
 static inline bool canStore() { return false; }
 static inline float loadPrice(float fallback) { return fallback; }
 static inline bool savePrice(float) { return false; }
+static inline void loadHomePassword(char *to, size_t) { to[0] = 0; }
+static inline bool saveHomePassword(const char *) { return false; }
 static inline void trace(uint32_t, uint32_t = 0) {}
 static inline void scanAllChannels(bool) {}
 static inline int resetReason() { return ESP.getResetInfoPtr()->reason; }
@@ -117,6 +119,20 @@ static inline bool savePrice(float x) {
   Preferences p;
   if (!p.begin(STORE_NAME, false)) return false;
   bool ok = p.putFloat("price", x) == sizeof x;
+  p.end();
+  return ok;
+}
+static inline void loadHomePassword(char *to, size_t n) {
+  Preferences p;
+  to[0] = 0;
+  if (!p.begin(STORE_NAME, true)) return;
+  if (p.isKey("home")) p.getString("home", to, n);
+  p.end();
+}
+static inline bool saveHomePassword(const char *h) {
+  Preferences p;
+  if (!p.begin(STORE_NAME, false)) return false;
+  bool ok = h[0] ? p.putString("home", h) == strlen(h) : !p.isKey("home") || p.remove("home");
   p.end();
   return ok;
 }

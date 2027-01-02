@@ -88,6 +88,7 @@ static uint32_t allowedSleep(long s) {
 static volatile int disconnectReason = 0;  // last disconnect reason from SDK
 
 static bool linkOk() { return alive && millis() - lastCycleMs < 5000; }
+static char homePassword[33] = "";  // username home, may only use /api/setpoint
 
 // ---- gas estimate ----
 static Gas gas;
@@ -207,11 +208,13 @@ static void emitControl() {
   control.state == ButtonController::IDLE ? emit(",\"target_c\":null") : emit(",\"target_c\":%.1f", control.target / 5.0);
 }
 
-// POST /api/setpoint?c=20.4 or ?stop=1, username car and upload password, header X-CAR: 1 (a foreign page cannot send it).
+// POST /api/setpoint?c=20.4 or ?stop=1, username car and upload password or username home and
+// the home automation password, header X-CAR: 1 (a foreign page cannot send it).
 static void webSetpoint() {
   if (!HAS_BUTTONS) { web.send(501, "text/plain", "ESP32-C3 with buttons only"); return; }
   if (!cfg.key[0]) { web.send(403, "text/plain", "set upload password first"); return; }
-  if (!web.authenticate("car", cfg.key)) { web.requestAuthentication(); return; }
+  bool car = web.authenticate("car", cfg.key);
+  if (!car && !(homePassword[0] && web.authenticate("home", homePassword))) { web.requestAuthentication(); return; }
   if (!(web.header("X-CAR") == "1")) { web.send(403, "text/plain", "missing X-CAR: 1 header"); return; }
   if (web.hasArg("stop")) control.stop("cancelled");
   else {
@@ -263,6 +266,16 @@ static void webPrice() {
   if (!savePrice(x)) { web.send(500, "text/plain; charset=utf-8", "Save failed."); return; }
   gasPrice = x;
   web.send(200, "text/plain; charset=utf-8", "Saved.");
+}
+// POST /api/home-password, body new=…: password for home automation (username home). An empty one removes it.
+static void webHomePassword() {
+  if (!mayChange()) return;
+  String h = web.arg("new");
+  if (!web.hasArg("new") || h.length() > 32 || (h.length() && h.length() < 8)) { web.send(400, "text/plain; charset=utf-8", "Password must be 8 to 32 characters."); return; }
+  if (h == cfg.key) { web.send(400, "text/plain; charset=utf-8", "Must differ from the upload password."); return; }
+  if (!saveHomePassword(h.c_str())) { web.send(500, "text/plain; charset=utf-8", "Save failed."); return; }
+  strcpy(homePassword, h.c_str());
+  web.send(200, "text/plain; charset=utf-8", h.length() ? "Saved." : "Password removed.");
 }
 
 static void emitGas() {
@@ -389,8 +402,9 @@ h1{margin:0 0 4px}h2{margin:32px 0 6px;font-size:1.25rem}p{margin:6px 0}a{color:
 <h2>Last message</h2><p class="c" id="h">–</p><table id="m"></table>
 <p class="s">Bytes 1 to 3 are sent by the thermostat, 4 to 7 by the boiler. Outlined bits changed compared to the previous message of the same kind; the outline stays for 15 s.</p>
 <h2>For integration</h2>
-<details id="se" hidden><summary>Gas price</summary>
+<details id="se" hidden><summary>Gas price and home automation password</summary>
 <form id="fp"><p>Gas price per m³, 0 shows no cost <input name="m3" inputmode="decimal" required> <button>Save</button></p></form>
+<form id="fh"><p>Home automation password (username home), may only set the temperature. An empty one removes it.<br><input name="new" type="password" maxlength="32" autocomplete="new-password"> <button>Save</button></p></form>
 <p id="sr" class="s"></p></details>
 <p>Do not parse HTML, the same data is available as JSON: <a href="/api/state">/api/state</a> (GET, no password, polling every 2 to 10 s is enough).
 The last half hour message by message as CSV: <a href="/api/history">/api/history</a>.</p>
@@ -460,8 +474,8 @@ if(d.link_ok&&d.message&&d.cycles!=cyc){cyc=d.cycles;add(d.uptime_s-d.age_ms/100
 if(!d.link_ok){$('h').textContent='–';$('m').textContent=''}age();controls();gasShow(d)}
 catch(e){D=null;$('st').className='x';$('st').textContent='Reader not responding';$('w').textContent='–';$('t').textContent='';$('h').textContent='–';$('m').textContent='';controls();gasShow(null)}setTimeout(f,1000)}
 function gasShow(d){const m=x=>x.toFixed(2)+(d.gas_currency?' '+d.gas_currency:'');if(d)$('gs').hidden=d.gas_today_m3==null;$('gv').textContent=d&&d.gas_m3h!=null?d.gas_m3h.toFixed(2)+' m³/h'+(d.gas_cost_h!=null?', '+m(d.gas_cost_h)+'/h':''):'–';
-$('gd').textContent=d&&d.gas_today_m3!=null?'Today '+d.gas_today_m3.toFixed(2)+' m³'+(d.gas_today_cost!=null?', '+m(d.gas_today_cost):'')+(d.gas_today_since?' since '+d.gas_today_since:'')+(d.gas_price!=null?' (price '+m(d.gas_price)+'/m³)':''):'';if(d)$('se').hidden=d.control==null||d.gas_today_m3==null}
-for(const[f,u]of[['fp','/api/price']])$(f).onsubmit=async e=>{e.preventDefault();const b=new URLSearchParams(new FormData(e.target));if(b.has('m3'))b.set('m3',b.get('m3').replace(',','.'));
+$('gd').textContent=d&&d.gas_today_m3!=null?'Today '+d.gas_today_m3.toFixed(2)+' m³'+(d.gas_today_cost!=null?', '+m(d.gas_today_cost):'')+(d.gas_today_since?' since '+d.gas_today_since:'')+(d.gas_price!=null?' (price '+m(d.gas_price)+'/m³)':''):'';if(d){$('se').hidden=d.control==null;$('fp').hidden=d.gas_today_m3==null}}
+for(const[f,u]of[['fp','/api/price'],['fh','/api/home-password']])$(f).onsubmit=async e=>{e.preventDefault();const b=new URLSearchParams(new FormData(e.target));if(b.has('m3'))b.set('m3',b.get('m3').replace(',','.'));
 try{const r=await fetch(u,{method:'POST',headers:{'X-CAR':'1'},body:b,signal:AbortSignal.timeout(60000)});$('sr').textContent=r.status==401?'Not possible without the upload password.':await r.text();if(r.ok)e.target.reset()}catch(x){$('sr').textContent='Reader did not respond, please try again.'}};
 setInterval(age,100);
 fetch('/api/history').then(r=>r.text()).then(x=>{const l=x.trim().split('\n').slice(1).map(r=>r.split(','));const n=[W,R,S];W=[];R=[];S=[];O=[];
@@ -501,6 +515,10 @@ static void webSetup() {
     web.send(400, "text/plain; charset=utf-8", "Invalid input. Upload password must be at least 8 characters, or left empty.");
     return;
   }
+  if (k.length() && k == homePassword) {
+    web.send(400, "text/plain; charset=utf-8", "Upload password must differ from the home automation password.");
+    return;
+  }
   memset(&cfg, 0, sizeof cfg);
   cfg.magic = MAGIC;
   strcpy(cfg.ssid, s.c_str());
@@ -519,6 +537,7 @@ static void console() {
     if (line == "clear") {
       memset(&cfg, 0, sizeof cfg);
       saveSettings();
+      saveHomePassword("");
       Serial.println("Wi-Fi forgotten, restarting.");
       restartAt = millis() + 200;
     }
@@ -541,6 +560,7 @@ void setup() {
   EEPROM.get(0, cfg);
   WiFi.persistent(false);
   gasPrice = loadPrice(gasPrice);
+  loadHomePassword(homePassword, sizeof homePassword);
 #ifdef GAS_BACKUP
   gas.restore(GAS_BACKUP);
 #endif
@@ -570,6 +590,7 @@ void setup() {
   web.on("/api/setpoint", HTTP_POST, webSetpoint);
   web.on("/api/crash", HTTP_GET, webCrash);
   web.on("/api/price", HTTP_POST, webPrice);
+  web.on("/api/home-password", HTTP_POST, webHomePassword);
   wantHeaders(web);
   web.begin();
 }
